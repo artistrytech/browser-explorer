@@ -142,13 +142,28 @@ export async function deleteSelection(permanent: boolean, paths?: string[]): Pro
   }
 }
 
-/** dir (省略時は一覧で表示中のフォルダ) に新規フォルダを作る */
+/**
+ * dir (省略時は一覧で表示中のフォルダ) に新規フォルダを作る。
+ * 名前の / や \ は区切りとして扱い、多重階層のフォルダ (a/b/c) をまとめて作る
+ */
 export async function createFolder(dir?: string): Promise<void> {
   const ex = useExplorer.getState();
-  const name = await promptDialog('新規フォルダ', '新しいフォルダ');
+  const name = await promptDialog('新規フォルダ', '新しいフォルダ', {
+    message: '/ や \\ で区切ると階層をまとめて作成します (例: src/components)',
+  });
   if (!name) return;
+  const segments = name
+    .split(/[\\/]+/)
+    .map((s) => s.trim())
+    .filter((s) => s !== '');
+  if (segments.length === 0) return;
+  // dir の外 (上位のフォルダ) に作らないよう . / .. は受け付けない
+  if (segments.some((s) => s === '.' || s === '..')) {
+    useToast.getState().show('error', 'フォルダ名に . や .. は使えません');
+    return;
+  }
   try {
-    await api.mkdir(joinPath(dir ?? ex.path, name));
+    await api.mkdir(joinPath(dir ?? ex.path, segments.join('/')));
     await ex.refresh();
     // プロジェクトツリーは Git の状態の更新を契機に中身を取り直す
     void useGit.getState().refreshStatus();

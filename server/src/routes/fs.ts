@@ -137,9 +137,14 @@ fsRouter.post('/write', async (req, res) => {
   res.json({ ok: true, size: st.size, mtime: st.mtimeMs });
 });
 
+/** 途中のフォルダが無ければまとめて作る (a/b/c)。作る対象そのものが既にあればエラー */
 fsRouter.post('/mkdir', async (req, res) => {
   const p = reqPath(req.body.path);
-  await fs.mkdir(p, { recursive: false });
+  if (await exists(p)) {
+    res.status(409).json({ error: 'exists', message: '同じ名前のファイル/フォルダが既に存在します' });
+    return;
+  }
+  await fs.mkdir(p, { recursive: true });
   res.json({ ok: true, path: norm(p) });
 });
 
