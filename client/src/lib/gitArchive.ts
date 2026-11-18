@@ -34,3 +34,24 @@ export async function extractArchiveToTemp(repoRoot: string): Promise<void> {
     toastError(e);
   }
 }
+
+/**
+ * HEAD 時点のリポジトリを .git ごと一時フォルダへ複製し、複製先をアプリ内で開く。
+ * 未追跡ファイル・未コミットの変更の無いクリーンなリポジトリになる (origin は元リポジトリの URL)
+ */
+export async function cloneRepoToTemp(repoRoot: string): Promise<void> {
+  const { show } = useToast.getState();
+  show('info', '一時フォルダに複製しています…');
+  try {
+    const { path, originUrl } = await api.gitCloneToTemp(repoRoot);
+    openLocation(path);
+    show(
+      'success',
+      originUrl
+        ? `${path} に複製しました`
+        : `${path} に複製しました (元のリポジトリに origin が無いため、origin は元のリポジトリを指します)`,
+    );
+  } catch (e) {
+    toastError(e);
+  }
+}

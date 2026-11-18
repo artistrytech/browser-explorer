@@ -14,7 +14,7 @@ import { openAuthDialog } from './AuthDialog';
 import { openDiscardAllDialog } from './DiscardAllDialog';
 import { openUndoCommitDialog } from './UndoCommitDialog';
 import { backupBranchRegex } from '../../lib/backupBranch';
-import { downloadArchive, extractArchiveToTemp } from '../../lib/gitArchive';
+import { cloneRepoToTemp, downloadArchive, extractArchiveToTemp } from '../../lib/gitArchive';
 import type { RebaseBackup } from '../../types';
 import styles from './GitPanel.module.scss';
 import { createCssModuleClassNames } from '../../lib/cssModule';
@@ -51,7 +51,7 @@ export function GitToolbar({
   if (!repoRoot) return null;
 
   /**
-   * 「ツール」メニュー: アーカイブ / 一時フォルダに展開 (リポジトリ全体) / 直前のコミットの取り消し /
+   * 「ツール」メニュー: アーカイブ / 一時フォルダに展開 (リポジトリ全体) / 一時フォルダに複製 (Git 付き) / 直前のコミットの取り消し /
    * 変更の一括破棄 / バックアップブランチの削除。
    * バックアップは設定の名前パターンに一致するもの (+ 旧方式の backup/rebase/*)
    */
@@ -81,6 +81,8 @@ export function GitToolbar({
       // ファイル一覧の右クリック「アーカイブ」と同じ。HEAD 時点のリポジトリ全体を zip でダウンロードする
       { label: 'アーカイブ', action: () => void downloadArchive(repoRoot, '') },
       { label: '一時フォルダに展開', action: () => void extractArchiveToTemp(repoRoot) },
+      // .git ごと複製 (git clone --local)。未追跡ファイルの無いクリーンなリポジトリになる
+      { label: '一時フォルダに複製 (Git 付き)', action: () => void cloneRepoToTemp(repoRoot) },
       { separator: true },
       // 現在のブランチを 1 コミット前へ戻す (reset HEAD~1。変更を残すか破棄するかはダイアログで選ぶ)
       { label: '直前のコミットを取り消す…', action: () => openUndoCommitDialog() },

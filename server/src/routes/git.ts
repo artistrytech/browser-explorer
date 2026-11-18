@@ -2173,3 +2173,102 @@ gitRouter.post('/archive/extract', async (req, res) => {
   }
   res.json({ path: norm(dest) });
 });
+
+/** git を stdin 付きで実行する (update-ref --stdin 等。大量の ref を 1 プロセスで処理する) */
+function runGitWithStdin(cwd: string, args: string[], input: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const child = spawn('git', args, { cwd, windowsHide: true });
+    let err = '';
+    child.stderr.on('data', (c: Buffer) => {
+      err += c.toString('utf8');
+    });
+    child.on('error', reject);
+    child.on('close', (code) =>
+      code === 0 ? resolve() : reject(new Error(err.trim() || `git ${args[0]} exited ${code}`)),
+    );
+    child.stdin.on('error', () => {});
+    child.stdin.end(input);
+  });
+}
+
+/**
+ * HEAD 時点のリポジトリを .git ごと一時フォルダへ複製し、展開先のパスを返す。
+ * git clone --local で objects をハードリンク (別ドライブならコピー) するので速く、元のリポジトリとは独立している。
+ * 未追跡ファイル・未コミットの変更 (ステージ済み含む) は含まない。
+ * - 元と同じブランチ (detached なら同じコミット) をチェックアウトする
+ * - origin は元リポジトリの origin の URL に付け替え、origin/* も元の origin/* にそろえる
+ *   (clone 直後の origin/* は元のローカルブランチを指しているため)。元に origin が無ければ元のパスのまま
+ * - 上流ブランチは元の設定が origin を指していれば引き継ぐ
+ */
+gitRouter.post('/archive/clone', async (req, res) => {
+  const repo = req.body?.repo;
+  const g = git(repo);
+  const sha = await g.revparse(['HEAD']).catch(() => '');
+  if (!sha) badRequest('複製できるコミットがありません');
+  const shortSha = await g.revparse(['--short', 'HEAD']);
+  const branch = (await g.raw(['symbolic-ref', '--short', '-q', 'HEAD']).catch(() => '')).trim() || null;
+  const originUrl = (await g.raw(['remote', 'get-url', 'origin']).catch(() => '')).trim() || null;
+  const upstreamRemote = branch
+    ? (await g.raw(['config', '--get', `branch.${branch}.remote`]).catch(() => '')).trim()
+    : '';
+  const upstreamMerge = branch
+    ? (await g.raw(['config', '--get', `branch.${branch}.merge`]).catch(() => '')).trim()
+    : '';
+
+  void cleanupTempRoot(ARCHIVE_TMP_ROOT, ARCHIVE_KEEP_MS);
+  await fs.mkdir(ARCHIVE_TMP_ROOT, { recursive: true });
+  const dest = await uniqueDest(ARCHIVE_TMP_ROOT, `${safeArchiveName(path.basename(repo))}-${shortSha.trim()}-git`);
+
+  const opts = (cwd: string) => ({ cwd, windowsHide: true, env: gitEnv(), maxBuffer: DIFF_MAX_BUFFER });
+  const inDest = (args: string[]) => execFileAsync('git', args, opts(dest));
+  const inSrc = (args: string[]) => execFileAsync('git', args, opts(repo));
+  try {
+    // 一時フォルダの分だけパスが長くなるので、Windows の 260 文字制限を外しておく (複製先の設定にも残す)
+    await execFileAsync(
+      'git',
+      ['-c', 'core.longpaths=true', 'clone', '--local', '--no-checkout', '--config', 'core.longpaths=true', '--', repo, dest],
+      opts(ARCHIVE_TMP_ROOT),
+    );
+    // clone が作ったブランチ (元の HEAD のブランチ) を、元と同じブランチ / コミットのチェックアウトに置き換える
+    const initial = (await inDest(['symbolic-ref', '--short', '-q', 'HEAD']).catch(() => ({ stdout: '' }))).stdout.trim();
+    // origin がまだ元のパスを指している間に行う (Git LFS の実体を元のリポジトリから取得できるように)
+    await inDest(branch ? ['checkout', '-q', '-B', branch, sha] : ['checkout', '-q', '--detach', sha]);
+    if (initial && initial !== branch) await inDest(['branch', '-D', initial]).catch(() => {});
+    if (branch) await inDest(['config', '--remove-section', `branch.${branch}`]).catch(() => {});
+
+    if (originUrl) {
+      await inDest(['remote', 'set-url', 'origin', originUrl]);
+      // origin/* を元の origin/* にそろえる (objects はすべて複製済みなので ref の書き換えだけで済む)
+      await inDest(['remote', 'set-head', 'origin', '-d']).catch(() => {});
+      const listRefs = async (run: typeof inSrc) =>
+        (await run(['for-each-ref', '--format=%(objectname) %(refname)', 'refs/remotes/origin/'])).stdout
+          .split('\n')
+          .map((l) => l.trim())
+          .filter((l) => l && !l.endsWith(' refs/remotes/origin/HEAD'))
+          .map((l) => {
+            const i = l.indexOf(' ');
+            return { sha: l.slice(0, i), ref: l.slice(i + 1) };
+          });
+      // 同じ ref の delete と create は 1 トランザクションにできないため分けて流す
+      const deletes = (await listRefs(inDest)).map((r) => `delete ${r.ref}\n`).join('');
+      const creates = (await listRefs(inSrc)).map((r) => `create ${r.ref} ${r.sha}\n`).join('');
+      if (deletes) await runGitWithStdin(dest, ['update-ref', '--stdin'], deletes);
+      if (creates) await runGitWithStdin(dest, ['update-ref', '--stdin'], creates);
+      const head = (await inSrc(['symbolic-ref', '-q', 'refs/remotes/origin/HEAD']).catch(() => ({ stdout: '' }))).stdout.trim();
+      if (head) await inDest(['symbolic-ref', 'refs/remotes/origin/HEAD', head]).catch(() => {});
+      if (branch && upstreamRemote === 'origin' && upstreamMerge) {
+        await inDest(['config', `branch.${branch}.remote`, 'origin']);
+        await inDest(['config', `branch.${branch}.merge`, upstreamMerge]);
+      }
+    } else if (branch) {
+      // origin は元のリポジトリのまま。上流は元の同名ブランチにする (clone の既定と同じ)
+      await inDest(['config', `branch.${branch}.remote`, 'origin']);
+      await inDest(['config', `branch.${branch}.merge`, `refs/heads/${branch}`]);
+    }
+  } catch (e) {
+    await fs.rm(dest, { recursive: true, force: true }).catch(() => {});
+    const err = e as Error & { stderr?: string };
+    badRequest(err.stderr?.trim() || err.message);
+  }
+  res.json({ path: norm(dest), branch, originUrl });
+});

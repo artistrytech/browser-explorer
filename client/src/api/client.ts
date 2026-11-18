@@ -400,6 +400,12 @@ export const api = {
     requestFile(`/api/git/archive?repo=${q(repo)}${paths.map((p) => `&path=${q(p)}`).join('')}`),
   /** HEAD 時点のリポジトリ全体を一時フォルダへ展開し、展開先のパスを返す */
   gitExtractArchive: (repo: string) => post<{ path: string }>('/api/git/archive/extract', { repo }),
+  /**
+   * HEAD 時点のリポジトリを .git ごと一時フォルダへ複製 (git clone --local) し、複製先のパスを返す。
+   * originUrl は付け替えた origin の URL (元に origin が無ければ null で、origin は元のパスのまま)
+   */
+  gitCloneToTemp: (repo: string) =>
+    post<{ path: string; branch: string | null; originUrl: string | null }>('/api/git/archive/clone', { repo }),
   gitCommit: (repo: string, message: string, amend = false) =>
     post<{ ok: true; commit: string }>('/api/git/commit', { repo, message, amend }),
   /**
