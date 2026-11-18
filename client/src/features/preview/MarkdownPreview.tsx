@@ -7,7 +7,7 @@ import { monaco } from '../editor/monacoSetup';
 import { useEditor } from '../../stores/editor';
 import { useSettings, clampPreviewZoom, PREVIEW_ZOOM_STEP } from '../../stores/settings';
 import { parentPath, joinPath } from '../../lib/paths';
-import { savePreviewScroll, loadPreviewScroll } from '../../lib/previewViewMemory';
+import { savePreviewScroll, loadPreviewScroll, type PreviewScrollPos } from '../../lib/previewViewMemory';
 import { renderMermaid } from './mermaid';
 import { MermaidDialog } from './MermaidDialog';
 import { openInNewTab, wantsNewTab } from '../../lib/appTabs';
@@ -163,6 +163,58 @@ function captureZoomAnchor(scroll: HTMLElement, body: HTMLElement, zoom: number)
   return { kind: 'el', el, ratio: inside ? (top - r.top) / r.height : null, px: ((top - r.top) * 100) / zoom };
 }
 
+/** 目印の要素とその中の位置が表示領域の上端に来る scrollTop。zoom は現在の拡大率 (%) */
+function anchorScrollTop(scroll: HTMLElement, el: Element, ratio: number | null, px: number, zoom: number): number {
+  const r = el.getBoundingClientRect();
+  const pos = ratio !== null ? r.top + ratio * r.height : r.top + (px * zoom) / 100;
+  return scroll.scrollTop + pos - scroll.getBoundingClientRect().top;
+}
+
+/** 本文直下から el までたどる子要素の番号の並び (保存用) */
+function elementPath(body: Element, el: Element): number[] | null {
+  const path: number[] = [];
+  let cur: Element = el;
+  while (cur !== body) {
+    const parent = cur.parentElement;
+    if (!parent) return null;
+    path.unshift(Array.prototype.indexOf.call(parent.children, cur));
+    cur = parent;
+  }
+  return path;
+}
+
+function elementAtPath(body: Element, path: number[]): Element | null {
+  let cur: Element = body;
+  for (const i of path) {
+    const next = cur.children[i];
+    if (!next) return null;
+    cur = next;
+  }
+  return cur;
+}
+
+/** 現在のスクロール位置を保存用の形にする。zoom は現在の拡大率 (%) */
+function captureScrollPos(scroll: HTMLElement, body: HTMLElement | null, zoom: number): PreviewScrollPos {
+  const pos: PreviewScrollPos = { scrollTop: scroll.scrollTop, zoom };
+  const anchor = body ? captureZoomAnchor(scroll, body, zoom) : null;
+  if (body && anchor?.kind === 'el') {
+    const path = elementPath(body, anchor.el);
+    if (path) pos.anchor = { path, tag: anchor.el.tagName, ratio: anchor.ratio, px: anchor.px };
+  }
+  return pos;
+}
+
+/**
+ * 保存した位置を戻すための scrollTop。目印の要素があればそこから求め、無ければ (内容が変わった等)
+ * 保存時の scrollTop を拡大率の比で換算する
+ */
+function restoredScrollTop(scroll: HTMLElement, body: HTMLElement | null, pos: PreviewScrollPos, zoom: number): number {
+  const a = pos.anchor;
+  const el = a && body ? elementAtPath(body, a.path) : null;
+  if (a && el && el.tagName === a.tag) return anchorScrollTop(scroll, el, a.ratio, a.px, zoom);
+  return pos.zoom && pos.zoom !== zoom ? (pos.scrollTop * zoom) / pos.zoom : pos.scrollTop;
+}
+
 function escapeHtml(text: string): string {
   return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
@@ -244,11 +296,18 @@ export function MarkdownPreview({ path: current, content }: { path: string; cont
   /** 画像用に生成した object URL (差し替え/アンマウント時に解放する) */
   const blobUrls = useRef<string[]>([]);
   /**
-   * 復元待ちのスクロール位置 (sessionStorage 由来)。描画直後に適用し、
-   * その後に画像が読み込まれて高さが変わった場合も、ユーザーがまだ動かしていなければ再適用する
+   * 復元待ちのスクロール位置 (sessionStorage 由来)。描画直後に適用し、その後にコードの色付け・
+   * 画像の読み込み・mermaid 図の描画・拡大率の反映で高さが変わった場合も、ユーザーがまだ動かしていなければ再適用する
    */
-  const pendingScroll = useRef<{ target: number; applied: number | null } | null>(null);
+  const pendingScroll = useRef<{ pos: PreviewScrollPos; applied: number | null } | null>(null);
+  /** 再適用を 1 フレームにまとめるための requestAnimationFrame の ID */
+  const pendingScrollFrame = useRef(0);
   const saveTimer = useRef<ReturnType<typeof setTimeout>>();
+  /**
+   * 保存待ち (saveTimer の発火前) のスクロール位置。アンマウント時は DOM を測れないため、
+   * 目印の要素を取る前に閉じられた場合はこの scrollTop を保存する
+   */
+  const unsavedScroll = useRef<PreviewScrollPos | null>(null);
   /** 見出し一覧と、それに対応する本文中の見出し要素 (同じ並び) */
   const [outline, setOutline] = useState<OutlineItem[]>([]);
   const headingEls = useRef<HTMLElement[]>([]);
@@ -280,14 +339,23 @@ export function MarkdownPreview({ path: current, content }: { path: string; cont
 
   useEffect(() => {
     const saved = loadPreviewScroll(current);
-    pendingScroll.current = saved !== null && saved > 0 ? { target: saved, applied: null } : null;
+    pendingScroll.current = saved !== null && saved.scrollTop > 0 ? { pos: saved, applied: null } : null;
     return () => {
-      // 別ファイルへの切替・編集への切替 (アンマウント) 時に最終位置を保存
+      // 別ファイルへの切替・編集への切替 (アンマウント) 時に、まだ保存していない最終位置を保存
       clearTimeout(saveTimer.current);
-      const el = scrollRef.current;
-      if (el) savePreviewScroll(current, el.scrollTop);
+      if (unsavedScroll.current) savePreviewScroll(current, unsavedScroll.current);
+      unsavedScroll.current = null;
+      cancelPendingScroll();
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [current]);
+
+  /** 保存位置の復元をやめる (ユーザーが動かした・別ファイルに切り替えた) */
+  const cancelPendingScroll = () => {
+    pendingScroll.current = null;
+    cancelAnimationFrame(pendingScrollFrame.current);
+    scrollRef.current?.style.removeProperty('overflow-anchor');
+  };
 
   /** 保存済みのスクロール位置を適用 (まだ動かされていない場合のみ) */
   const applyPendingScroll = () => {
@@ -296,11 +364,21 @@ export function MarkdownPreview({ path: current, content }: { path: string; cont
     if (!el || !pending) return;
     if (pending.applied !== null && Math.abs(el.scrollTop - pending.applied) > 1) {
       // ユーザーがスクロールした → 以後は復元しない
-      pendingScroll.current = null;
+      cancelPendingScroll();
       return;
     }
-    el.scrollTop = pending.target;
+    // 復元中はブラウザのスクロールアンカー (上の要素の高さが変わったときの自動補正) を止める。
+    // 補正で scrollTop が変わると、ユーザーが動かしたと誤認して復元をやめてしまうため
+    el.style.overflowAnchor = 'none';
+    el.scrollTop = restoredScrollTop(el, bodyRef.current, pending.pos, lastZoom.current);
     pending.applied = el.scrollTop;
+  };
+
+  /** 本文の高さが変わった後に保存位置を再適用する (同じフレーム内の複数の変化は 1 回にまとめる) */
+  const schedulePendingScroll = () => {
+    if (!pendingScroll.current) return;
+    cancelAnimationFrame(pendingScrollFrame.current);
+    pendingScrollFrame.current = requestAnimationFrame(applyPendingScroll);
   };
 
   // 描画直後にスクロール位置を復元 (再読込時も同じ位置を保つ)
@@ -352,35 +430,44 @@ export function MarkdownPreview({ path: current, content }: { path: string; cont
   }, [activeHeading, showOutline]);
 
   const jumpToHeading = (i: number) => {
-    headingEls.current[i]?.scrollIntoView({ block: 'start' });
     // ユーザー操作による移動なので、保存位置の復元は以後行わない
-    pendingScroll.current = null;
+    cancelPendingScroll();
+    headingEls.current[i]?.scrollIntoView({ block: 'start' });
   };
 
   const onScroll = () => {
     const el = scrollRef.current;
     if (!el) return;
     updateActiveHeading();
-    const top = el.scrollTop;
+    // 保存は止まってからにまとめる (目印の要素を探すのは保存時だけ)
+    unsavedScroll.current = { scrollTop: el.scrollTop, zoom: lastZoom.current };
     clearTimeout(saveTimer.current);
-    saveTimer.current = setTimeout(() => savePreviewScroll(current, top), 150);
+    saveTimer.current = setTimeout(() => {
+      unsavedScroll.current = null;
+      const scroll = scrollRef.current;
+      if (scroll) savePreviewScroll(current, captureScrollPos(scroll, bodyRef.current, lastZoom.current));
+    }, 150);
   };
 
   useLayoutEffect(() => {
     const anchor = zoomAnchor.current;
     zoomAnchor.current = null;
     const scroll = scrollRef.current;
-    if (!anchor || !scroll) return;
-    // ユーザー操作で位置を変えたので、保存位置の復元は以後行わない
-    pendingScroll.current = null;
+    if (!scroll) return;
+    // 保存位置の復元中 (まだ動かされていない) なら、新しい拡大率で保存位置を当て直す
+    // (読み込み直した直後に設定の拡大率が後から反映される場合もここを通る)
+    if (pendingScroll.current) {
+      applyPendingScroll();
+      if (pendingScroll.current) return;
+    }
+    if (!anchor) return;
     if (anchor.kind === 'top') {
       scroll.scrollTop = 0;
       return;
     }
     if (!anchor.el.isConnected) return;
-    const r = anchor.el.getBoundingClientRect();
-    const pos = anchor.ratio !== null ? r.top + anchor.ratio * r.height : r.top + (anchor.px * zoom) / 100;
-    scroll.scrollTop += pos - scroll.getBoundingClientRect().top;
+    scroll.scrollTop = anchorScrollTop(scroll, anchor.el, anchor.ratio, anchor.px, zoom);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [zoom]);
 
   // Ctrl+ホイールで拡大縮小 (ブラウザ自体のズームは抑止)。passive にできないので addEventListener で登録
@@ -465,7 +552,7 @@ export function MarkdownPreview({ path: current, content }: { path: string; cont
           const url = URL.createObjectURL(blob);
           blobUrls.current.push(url);
           // 画像の高さ分だけ本文が伸びるので、復元位置がずれないよう読み込み後に再適用
-          img.onload = applyPendingScroll;
+          img.onload = schedulePendingScroll;
           img.src = url;
         })
         .catch(() => {
@@ -492,7 +579,7 @@ export function MarkdownPreview({ path: current, content }: { path: string; cont
           block.classList.add(`${MERMAID_CLASS}-rendered`);
           block.classList.remove(`${MERMAID_CLASS}-error`);
           // 図の高さ分だけ本文が伸びるので、復元位置がずれないよう描画後に再適用
-          applyPendingScroll();
+          schedulePendingScroll();
         })
         .catch((e: unknown) => {
           if (cancelled) return;
@@ -513,10 +600,14 @@ export function MarkdownPreview({ path: current, content }: { path: string; cont
       // 色付け後の DOM は <br/> で改行しているため textContent から改行が消える。元本文を保持する
       const text = code.dataset.src ?? code.textContent ?? '';
       code.dataset.src = text;
+      // 本文末尾の改行は colorize だと空行として描画され、色付け前より 1 行伸びてしまうので除く
       monaco.editor
-        .colorize(text, lang, { tabSize: 4 })
+        .colorize(text.replace(/\r?\n$/, ''), lang, { tabSize: 4 })
         .then((html) => {
-          if (!cancelled) code.innerHTML = html;
+          if (cancelled) return;
+          code.innerHTML = html;
+          // 色付けで高さが変わる場合に備えて、復元位置を再適用
+          schedulePendingScroll();
         })
         .catch(() => {});
     });
