@@ -115,11 +115,11 @@ export async function paste(destDir?: string): Promise<void> {
   }
 }
 
-/** paths を省略すると一覧の選択を削除する */
-export async function deleteSelection(permanent: boolean, paths?: string[]): Promise<void> {
+/** paths を省略すると一覧の選択を削除する。削除したら true (取り消し・失敗は false) */
+export async function deleteSelection(permanent: boolean, paths?: string[]): Promise<boolean> {
   const ex = useExplorer.getState();
   const selection = paths ?? ex.selection;
-  if (selection.length === 0) return;
+  if (selection.length === 0) return false;
   const names = selection.map(baseName).slice(0, 5).join(', ');
   const suffix = selection.length > 5 ? ` ほか ${selection.length - 5} 項目` : '';
   if (permanent) {
@@ -128,7 +128,7 @@ export async function deleteSelection(permanent: boolean, paths?: string[]): Pro
       `${names}${suffix} を完全に削除します。この操作は取り消せません。よろしいですか?`,
       true,
     );
-    if (!ok) return;
+    if (!ok) return false;
   }
   try {
     await api.delete(selection, permanent);
@@ -137,60 +137,70 @@ export async function deleteSelection(permanent: boolean, paths?: string[]): Pro
       .show('success', permanent ? '完全に削除しました' : 'ゴミ箱に移動しました');
     await ex.refresh();
     void useGit.getState().refreshStatus();
+    return true;
   } catch (e) {
     toastError(e);
+    return false;
   }
 }
 
 /**
  * dir (省略時は一覧で表示中のフォルダ) に新規フォルダを作る。
- * 名前の / や \ は区切りとして扱い、多重階層のフォルダ (a/b/c) をまとめて作る
+ * 名前の / や \ は区切りとして扱い、多重階層のフォルダ (a/b/c) をまとめて作る。
+ * 作ったフォルダ (多重階層なら一番深いフォルダ) のパスを返す (取り消し・失敗は null)
  */
-export async function createFolder(dir?: string): Promise<void> {
+export async function createFolder(dir?: string): Promise<string | null> {
   const ex = useExplorer.getState();
   const name = await promptDialog('新規フォルダ', '新しいフォルダ', {
     message: '/ や \\ で区切ると階層をまとめて作成します (例: src/components)',
   });
-  if (!name) return;
+  if (!name) return null;
   const segments = name
     .split(/[\\/]+/)
     .map((s) => s.trim())
     .filter((s) => s !== '');
-  if (segments.length === 0) return;
+  if (segments.length === 0) return null;
   // dir の外 (上位のフォルダ) に作らないよう . / .. は受け付けない
   if (segments.some((s) => s === '.' || s === '..')) {
     useToast.getState().show('error', 'フォルダ名に . や .. は使えません');
-    return;
+    return null;
   }
   try {
-    await api.mkdir(joinPath(dir ?? ex.path, segments.join('/')));
+    const path = joinPath(dir ?? ex.path, segments.join('/'));
+    await api.mkdir(path);
     await ex.refresh();
     // プロジェクトツリーは Git の状態の更新を契機に中身を取り直す
     void useGit.getState().refreshStatus();
+    return path;
   } catch (e) {
     toastError(e);
+    return null;
   }
 }
 
 /**
  * dir (省略時は一覧で表示中のフォルダ) に拡張子 ext (先頭の '.' 無し) の新規ファイルを作る。
  * ext を省略すると拡張子も名前と一緒に入力してもらう。
- * 作成したファイルの拡張子は「新規ファイル」の候補として記録する (名前の入力で拡張子を変えたらその拡張子)
+ * 作成したファイルの拡張子は「新規ファイル」の候補として記録する (名前の入力で拡張子を変えたらその拡張子)。
+ * 作ったファイルのパスを返す (取り消し・失敗は null)
  */
-export async function createFile(dir?: string, ext?: string): Promise<void> {
+export async function createFile(dir?: string, ext?: string): Promise<string | null> {
   const ex = useExplorer.getState();
   const name = await promptDialog('新規ファイル', ext ? `新規ファイル.${ext}` : '新規ファイル', {
     selectStem: true,
     message: ext ? undefined : '拡張子も付けて入力してください (例: memo.md)',
   });
-  if (!name) return;
+  if (!name) return null;
   try {
-    await api.create(joinPath(dir ?? ex.path, name), true);
+    const path = joinPath(dir ?? ex.path, name);
+    await api.create(path, true);
     void loadNewFileExts();
     await ex.refresh();
     void useGit.getState().refreshStatus();
+    return path;
   } catch (e) {
     toastError(e);
+    return null;
   }
 }
 

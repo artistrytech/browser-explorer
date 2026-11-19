@@ -9,6 +9,9 @@ import { relocatedPath } from '../../stores/editor';
 import { breadcrumbs, fileIcon, isRootPath, parentPath } from '../../lib/paths';
 import { sortEntries } from '../../lib/entrySort';
 import { useDialogKeys } from '../../lib/dialogKeys';
+import { useContextMenu } from '../../components/ContextMenu';
+import { createFolder, deleteSelection } from '../../lib/fileOps';
+import { newFileMenuItems, paneMenuItems } from '../../lib/entryMenu';
 import { openTransferConfirm } from './TransferConfirmDialog';
 import type { FsEntry, TransferOp } from '../../types';
 import styles from './Transfer.module.scss';
@@ -73,6 +76,18 @@ export function openDualPane(opts: { left?: string; right?: string } = {}): void
 /** p が root 自身またはその配下か (Windows のドライブパスは大文字小文字を区別しない) */
 function isSameOrUnder(p: string, root: string): boolean {
   return relocatedPath(p, root, root) !== null;
+}
+
+/** p 自身か p の上位のうち、dir の直下にあるもの (dir の外なら null) */
+function childOf(p: string, dir: string): string | null {
+  let cur = p;
+  while (cur && !isRootPath(cur)) {
+    const parent = parentPath(cur);
+    if (isSameOrUnder(parent, dir) && isSameOrUnder(dir, parent)) return cur;
+    if (parent === cur) break;
+    cur = parent;
+  }
+  return null;
 }
 
 /** ドラッグ中の項目 (ダイアログ内で完結するので、dragover 中も中身を見て可否を判定できる) */
@@ -190,6 +205,13 @@ function usePane() {
 }
 
 type PaneState = ReturnType<typeof usePane>;
+
+/** ペイン上部の追加 / 削除ボタンの操作 */
+interface PaneActions {
+  newFile: (e: React.MouseEvent) => void;
+  newFolder: () => void;
+  remove: (permanent: boolean) => void;
+}
 type DropProps = (destDir: string, key: string) => {
   onDragOver: (e: React.DragEvent) => void;
   onDragLeave: (e: React.DragEvent) => void;
@@ -252,6 +274,98 @@ export function DualPaneDialog() {
     void transfer(panes[side].selection, dest, op);
   };
 
+  /** 一覧の項目を表示範囲へスクロールする (描画を待ってから) */
+  const scrollToRow = (side: Side, path: string) => {
+    requestAnimationFrame(() =>
+      listRefs.current[side]
+        ?.querySelector(`[data-pane-path="${CSS.escape(path)}"]`)
+        ?.scrollIntoView({ block: 'nearest' }),
+    );
+  };
+
+  /** 作成後: 両ペインを読み直し、作ったもの (フォルダ行の中に作ったときはそのフォルダ) を side で選択する */
+  const afterCreate = async (side: Side, created: string | null) => {
+    if (created) {
+      await Promise.all([left.refresh(), right.refresh()]);
+      const pane = panes[side];
+      const child = childOf(created, pane.path);
+      if (child) {
+        pane.setSelection([child], child);
+        scrollToRow(side, child);
+      }
+    }
+    listRefs.current[side]?.focus();
+  };
+
+  /** 削除後: 両ペインを読み直す。表示中のフォルダ (またはその上位) を消したペインは、消したフォルダの親へ移る */
+  const afterDelete = async (side: Side, deleted: string[], ok: boolean) => {
+    if (ok) {
+      await Promise.all(
+        (['left', 'right'] as const).map((s) => {
+          const pane = panes[s];
+          const gone = deleted
+            .filter((p) => isSameOrUnder(pane.path, p))
+            .sort((a, b) => a.length - b.length)[0];
+          // 消したフォルダは戻る履歴に積まない
+          return gone ? pane.navigate(parentPath(gone), false) : pane.refresh();
+        }),
+      );
+    }
+    listRefs.current[side]?.focus();
+  };
+
+  const createFileIn = (side: Side, dir: string, at: { x: number; y: number }) => {
+    useContextMenu.getState().open(at.x, at.y, newFileMenuItems(dir, (p) => void afterCreate(side, p)));
+  };
+
+  const createFolderIn = (side: Side, dir: string) => {
+    void createFolder(dir).then((p) => afterCreate(side, p));
+  };
+
+  /** side のペインの選択をゴミ箱へ (permanent なら確認のうえ完全に削除) */
+  const removeSelection = (side: Side, permanent: boolean) => {
+    const sel = panes[side].selection;
+    if (sel.length === 0 || busy) return;
+    void deleteSelection(permanent, sel).then((ok) => afterDelete(side, sel, ok));
+  };
+
+  /** ペインの右クリックメニュー (entry が null なら空白: 表示中のフォルダに追加) */
+  const openPaneMenu = (e: React.MouseEvent, side: Side, entry: FsEntry | null) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (busy) return;
+    const pane = panes[side];
+    setActive(side);
+    let targets: string[] = [];
+    if (entry) {
+      // 選択外の項目を右クリックしたらその項目だけを選び直す (ファイル一覧と同じ)
+      const inSel = pane.selection.includes(entry.path);
+      targets = inSel ? pane.selection : [entry.path];
+      if (!inSel) pane.setSelection([entry.path], entry.path);
+    }
+    const addDir = entry ? (entry.type === 'dir' ? entry.path : null) : pane.path;
+    useContextMenu.getState().open(
+      e.clientX,
+      e.clientY,
+      paneMenuItems({
+        addDir,
+        targets,
+        onCreated: (p) => void afterCreate(side, p),
+        onDeleted: (ok) => void afterDelete(side, targets, ok),
+        refresh: () => void pane.refresh(),
+      }),
+    );
+  };
+
+  const paneActions = (side: Side): PaneActions => ({
+    newFile: (e) => {
+      const r = e.currentTarget.getBoundingClientRect();
+      createFileIn(side, panes[side].path, { x: r.left, y: r.bottom + 2 });
+    },
+    newFolder: () => createFolderIn(side, panes[side].path),
+    remove: (permanent) => removeSelection(side, permanent),
+  });
+
   // --- D&D ---
   const dragOver = (e: React.DragEvent, destDir: string, key: string) => {
     e.stopPropagation();
@@ -290,8 +404,15 @@ export function DualPaneDialog() {
 
   const dialogRef = useDialogKeys({
     enabled: open,
-    // アドレス入力中の Escape は入力の取り消しに使う
-    onEscape: anyEditing || busy ? null : close,
+    // アドレス入力中の Escape は入力の取り消しに使う。右クリックメニューを開いていればそちらを閉じる
+    onEscape:
+      anyEditing || busy
+        ? null
+        : () => {
+            const menu = useContextMenu.getState();
+            if (menu.visible) menu.close();
+            else close();
+          },
   });
 
   if (!open) return null;
@@ -360,6 +481,7 @@ export function DualPaneDialog() {
       else if (k === 'Home') moveCursor(-list.length, e.shiftKey);
       else if (k === 'End') moveCursor(list.length, e.shiftKey);
       else if (k === 'Backspace') pane.up();
+      else if (k === 'Delete') removeSelection(side, e.shiftKey);
       else if (k === 'Enter') {
         const entry = list.find((d) => d.path === pane.anchor);
         if (entry) openEntryInPane(entry);
@@ -377,7 +499,14 @@ export function DualPaneDialog() {
         onMouseDown={() => setActive(side)}
         {...dropProps(pane.path, paneKey)}
       >
-        <PaneHeader pane={pane} side={side} dropTarget={dropTarget} dropProps={dropProps} />
+        <PaneHeader
+          pane={pane}
+          side={side}
+          dropTarget={dropTarget}
+          dropProps={dropProps}
+          actions={paneActions(side)}
+          busy={busy}
+        />
         <div
           ref={(el) => {
             listRefs.current[side] = el;
@@ -389,6 +518,7 @@ export function DualPaneDialog() {
           onClick={(e) => {
             if (e.target === e.currentTarget) pane.setSelection([], null);
           }}
+          onContextMenu={(e) => openPaneMenu(e, side, null)}
         >
           {list.map((entry) => {
             const isDir = entry.type === 'dir';
@@ -403,6 +533,7 @@ export function DualPaneDialog() {
                 draggable
                 onClick={(e) => click(e, entry)}
                 onDoubleClick={() => openEntryInPane(entry)}
+                onContextMenu={(e) => openPaneMenu(e, side, entry)}
                 onDragStart={(e) => {
                   const paths = selected.has(entry.path) ? pane.selection : [entry.path];
                   if (!selected.has(entry.path)) pane.setSelection([entry.path], entry.path);
@@ -445,7 +576,7 @@ export function DualPaneDialog() {
         <div className={cx('dual-title')}>
           <span className={cx('dialog-title')}>2 画面で整理</span>
           <span className={cx('dual-hint')}>
-            ドラッグ&ドロップで反対側のフォルダやフォルダ行へ (Ctrl でコピー)。実行前に確認します
+            ドラッグ&ドロップで反対側のフォルダやフォルダ行へ (Ctrl でコピー)。実行前に確認します。右クリックで追加 / 削除
           </span>
           <button className={cx('dual-close')} title="閉じる (Esc)" onClick={close}>
             ✕
@@ -495,17 +626,24 @@ export function DualPaneDialog() {
   );
 }
 
-/** ペイン上部: 戻る / 上へ + パンくず (クリックでアドレス入力。各階層はドロップ先にもなる) */
+/**
+ * ペイン上部: 戻る / 上へ + パンくず (クリックでアドレス入力。各階層はドロップ先にもなる)
+ * + 新規ファイル / 新規フォルダ / 削除
+ */
 function PaneHeader({
   pane,
   side,
   dropTarget,
   dropProps,
+  actions,
+  busy,
 }: {
   pane: PaneState;
   side: Side;
   dropTarget: string | null;
   dropProps: DropProps;
+  actions: PaneActions;
+  busy: boolean;
 }) {
   const [value, setValue] = useState(pane.path);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -572,6 +710,25 @@ function PaneHeader({
           ))
         )}
       </div>
+      <button className={cx('pane-btn')} title="新規ファイル" disabled={!pane.path || busy} onClick={actions.newFile}>
+        📄+
+      </button>
+      <button
+        className={cx('pane-btn')}
+        title="新規フォルダ"
+        disabled={!pane.path || busy}
+        onClick={actions.newFolder}
+      >
+        📁+
+      </button>
+      <button
+        className={cx('pane-btn')}
+        title="選択した項目をゴミ箱に移動 (Delete。Shift+クリック / Shift+Delete で完全に削除)"
+        disabled={pane.selection.length === 0 || busy}
+        onClick={(e) => actions.remove(e.shiftKey)}
+      >
+        🗑
+      </button>
     </div>
   );
 }

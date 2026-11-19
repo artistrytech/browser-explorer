@@ -181,22 +181,45 @@ export function openMenuWithGitignore(
     .catch(() => undefined);
 }
 
+/** 作成 / 削除が終わったら呼ぶ (作ったパス・削除できたか。取り消し・失敗でも呼ぶ) */
+type CreatedFn = (created: string | null) => void;
+type DeletedFn = (deleted: boolean) => void;
+
+/** 新規ファイルの拡張子の選択肢 (作成した履歴 + 「その他…」で拡張子を名前と一緒に入力) */
+export function newFileMenuItems(dir: string, onDone?: CreatedFn): MenuItem[] {
+  const run = (ext?: string) => void createFile(dir, ext).then((p) => onDone?.(p));
+  return [
+    ...newFileExts().map((ext) => ({ label: `.${ext}`, action: () => run(ext) })),
+    { separator: true },
+    { label: 'その他…', action: () => run() },
+  ];
+}
+
 /**
  * 「追加」系統: dir に新規ファイル / 新規フォルダを作る。
  * 新規ファイルの拡張子は作成した履歴からサブメニューで選ぶ (「その他…」は拡張子を名前と一緒に入力する)
  */
-function addGroupItems(dir: string): CfgMenuItem[] {
+function addGroupItems(dir: string, onDone?: CreatedFn): CfgMenuItem[] {
   return [
+    { id: 'newFile', label: '📄新規ファイル', submenu: newFileMenuItems(dir, onDone) },
     {
-      id: 'newFile',
-      label: '📄新規ファイル',
-      submenu: [
-        ...newFileExts().map((ext) => ({ label: `.${ext}`, action: () => void createFile(dir, ext) })),
-        { separator: true },
-        { label: 'その他…', action: () => void createFile(dir) },
-      ],
+      id: 'newFolder',
+      label: '📁新規フォルダ',
+      action: () => void createFolder(dir).then((p) => onDone?.(p)),
     },
-    { id: 'newFolder', label: '📁新規フォルダ', action: () => void createFolder(dir) },
+  ];
+}
+
+/** 「削除」系統の既定項目 (ゴミ箱に移動 / 完全に削除) */
+function deleteGroupItems(sel: string[], onDone?: DeletedFn): CfgMenuItem[] {
+  return [
+    { id: 'delete', label: 'ゴミ箱に移動', action: () => void deleteSelection(false, sel).then((ok) => onDone?.(ok)) },
+    {
+      id: 'deletePermanent',
+      label: '完全に削除',
+      action: () => void deleteSelection(true, sel).then((ok) => onDone?.(ok)),
+      danger: true,
+    },
   ];
 }
 
@@ -277,11 +300,7 @@ export function entryMenuItems(opts: EntryMenuOptions): MenuItem[] {
   ];
 
   // 「削除」系統
-  const deleteGroup: CfgMenuItem[] = [
-    { id: 'delete', label: 'ゴミ箱に移動', action: () => void deleteSelection(false, sel) },
-    { id: 'deletePermanent', label: '完全に削除', action: () => void deleteSelection(true, sel), danger: true },
-    ...tools.take('削除'),
-  ];
+  const deleteGroup: CfgMenuItem[] = [...deleteGroupItems(sel), ...tools.take('削除')];
 
   // 「Git」系統 (文脈依存項目 + リポジトリ操作)
   const rel = repoRelOf(entry.path);
@@ -395,4 +414,33 @@ export function folderMenuItems({ dir, openInNewWindow, refresh, gitignoreMissin
     { id: 'refresh', label: '最新の情報に更新', action: refresh },
   ];
   return pruneMenuItems(items, menuConfig);
+}
+
+export interface PaneMenuOptions {
+  /** 「追加」で新規ファイル / フォルダを作るフォルダ (null なら「追加」を出さない) */
+  addDir: string | null;
+  /** 「削除」の対象 (空なら「削除」を出さない) */
+  targets: string[];
+  /** 作成が終わったら呼ぶ */
+  onCreated: CreatedFn;
+  /** 削除が終わったら呼ぶ */
+  onDeleted: DeletedFn;
+  /** 「最新の情報に更新」 */
+  refresh: () => void;
+}
+
+/**
+ * 「2 画面で整理」のペイン内の右クリックメニュー (追加 / 削除 / 更新)。
+ * 項目の id はファイル一覧と同じなので、contextMenu 設定で隠した項目はここでも隠れる
+ */
+export function paneMenuItems({ addDir, targets, onCreated, onDeleted, refresh }: PaneMenuOptions): MenuItem[] {
+  const items: CfgMenuItem[] = [
+    ...(addDir ? [{ id: 'groupAdd', label: '追加', submenu: addGroupItems(addDir, onCreated) }] : []),
+    ...(targets.length > 0
+      ? [{ id: 'groupDelete', label: '削除', submenu: deleteGroupItems(targets, onDeleted) }]
+      : []),
+    { separator: true },
+    { id: 'refresh', label: '最新の情報に更新', action: refresh },
+  ];
+  return pruneMenuItems(items, useUi.getState().menuConfig);
 }
