@@ -23,20 +23,32 @@ import { createCssModuleClassNames } from '../../lib/cssModule';
 
 const cx = createCssModuleClassNames(styles);
 
-/** タブ名の右クリックメニュー。リポジトリ内のファイルなら相対パスのコピーも (先に) 出す */
+/**
+ * タブ名の右クリックメニュー。閉じる操作と「パスをコピー」サブメニュー
+ * (ファイルタブと同じく、リポジトリ内のファイルなら相対パスを先に出す)
+ */
 async function openTabMenu(e: React.MouseEvent, path: string): Promise<void> {
   e.preventDefault();
   const { clientX, clientY } = e;
-  const items: MenuItem[] = [];
+  const copyGroup: MenuItem[] = [];
   try {
     const { isRepo, root } = await api.isRepo(parentPath(path));
     const rel = isRepo && root ? relativeTo(path, root) : null;
-    if (rel) items.push(...copyPathItems('相対パスをコピー', rel));
+    if (rel) copyGroup.push(...copyPathItems('リポジトリの相対パスをコピー', rel));
   } catch {
     // リポジトリか判定できなければ「パスをコピー」のみ出す
   }
-  items.push(...copyPathItems('パスをコピー', path));
-  useContextMenu.getState().open(clientX, clientY, items);
+  copyGroup.push(...copyPathItems('パスをコピー', path));
+  // リポジトリの判定を待つ間にタブが閉じられていたら出さない
+  const { tabs, close, closeMany } = useEditor.getState();
+  if (!tabs.some((t) => t.path === path)) return;
+  const others = tabs.filter((t) => t.path !== path).map((t) => t.path);
+  useContextMenu.getState().open(clientX, clientY, [
+    { label: 'タブを閉じる', action: () => void close(path) },
+    { label: '他のタブをすべて閉じる', disabled: others.length === 0, action: () => void closeMany(others) },
+    { separator: true },
+    { label: 'パスをコピー', submenu: copyGroup },
+  ]);
 }
 
 export function EditorPane() {
@@ -233,8 +245,13 @@ export function EditorPane() {
             title={t.path}
             onClick={() => activate(t.path)}
             onContextMenu={(e) => void openTabMenu(e, t.path)}
-            onAuxClick={(e) => {
-              if (e.button === 1) void close(t.path);
+            // 中クリックで閉じる。タブ列は横スクロールできるので、auxclick を待つと押した時点で
+            // ブラウザの自動スクロールが始まって届かない。mousedown で既定動作を止めて閉じる
+            onMouseDown={(e) => {
+              if (e.button === 1) {
+                e.preventDefault();
+                void close(t.path);
+              }
             }}
           >
             <span>

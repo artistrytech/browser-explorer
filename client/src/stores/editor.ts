@@ -44,6 +44,8 @@ interface EditorStore {
   openAt: (path: string, line: number, column: number, endColumn?: number) => Promise<void>;
   clearReveal: () => void;
   close: (path: string) => Promise<void>;
+  /** 複数のタブをまとめて閉じる。未保存のものがあれば 1 回だけ確認し、キャンセルしたらどれも閉じない */
+  closeMany: (paths: string[]) => Promise<void>;
   activate: (path: string) => void;
   /** Markdown の編集 / プレビューを切り替える */
   setPreview: (path: string, preview: boolean) => void;
@@ -150,22 +152,35 @@ export const useEditor = create<EditorStore>((set, get) => ({
 
   clearReveal: () => set({ reveal: null }),
 
-  close: async (path) => {
-    const tab = get().tabs.find((t) => t.path === path);
-    if (!tab) return;
-    if (tab.dirty) {
+  close: (path) => get().closeMany([path]),
+
+  closeMany: async (paths) => {
+    const targets = get().tabs.filter((t) => paths.includes(t.path));
+    if (targets.length === 0) return;
+    const unsaved = targets.filter((t) => t.dirty);
+    if (unsaved.length > 0) {
       const ok = await confirmDialog(
         '未保存の変更',
-        `${tab.name} には未保存の変更があります。保存せずに閉じますか?`,
+        unsaved.length === 1
+          ? `${unsaved[0].name} には未保存の変更があります。保存せずに閉じますか?`
+          : `次のファイルには未保存の変更があります。保存せずに閉じますか?\n${unsaved
+              .map((t) => `・${t.name}`)
+              .join('\n')}`,
         true,
       );
       if (!ok) return;
     }
-    const tabs = get().tabs.filter((t) => t.path !== path);
+    // 確認している間に閉じられた・開かれたタブも考慮して、今のタブから外す
+    const cur = get().tabs;
+    const closing = new Set(targets.map((t) => t.path));
+    const tabs = cur.filter((t) => !closing.has(t.path));
     let activePath = get().activePath;
-    if (activePath === path) {
-      const idx = get().tabs.findIndex((t) => t.path === path);
-      activePath = tabs[Math.min(idx, tabs.length - 1)]?.path ?? null;
+    if (activePath && closing.has(activePath)) {
+      // 右隣 (無ければ左隣) の残るタブを表示する
+      const i = cur.findIndex((t) => t.path === activePath);
+      const right = cur.slice(i + 1).find((t) => !closing.has(t.path));
+      const left = cur.slice(0, Math.max(i, 0)).reverse().find((t) => !closing.has(t.path));
+      activePath = (right ?? left)?.path ?? null;
     }
     set({ tabs, activePath });
     if (tabs.length === 0) replaceView('files');
