@@ -53,6 +53,7 @@ const MENU_ITEMS: { key: string; label: string }[] = [
   { key: 'gitStage', label: '  ステージ' },
   { key: 'gitUnstage', label: '  ステージ解除' },
   { key: 'gitDiscard', label: '  変更を破棄' },
+  { key: 'gitIgnore', label: '  無視リスト (.gitignore)' },
   { key: 'gitExclude', label: '  未追跡ファイルを除外する' },
   { key: 'properties', label: 'プロパティ' },
   { key: 'refresh', label: '最新の情報に更新 (空白右クリック)' },

@@ -5,9 +5,8 @@ import { useEditor } from '../stores/editor';
 import { useGit, type OverlayCode } from '../stores/git';
 import { useSettings } from '../stores/settings';
 import { useUi } from '../stores/ui';
-import { useContextMenu } from '../components/ContextMenu';
 import { openWithDefault, renameEntry } from '../lib/fileOps';
-import { entryMenuItems, folderMenuItems } from '../lib/entryMenu';
+import { entryMenuItems, folderMenuItems, openMenuWithGitignore } from '../lib/entryMenu';
 import { openDirInNewWindow } from '../lib/openMenu';
 import { promptDialog } from '../stores/dialog';
 import { sortEntries } from '../lib/entrySort';
@@ -290,20 +289,23 @@ export function ProjectTree({ repoRoot }: { repoRoot: string }) {
     e.stopPropagation();
     setSelected(rel);
     const dir = parentPath(entry.path);
-    const items = entryMenuItems({
-      entry,
-      targets: [entry],
-      fileDir: dir,
-      untracked: dirCode === 'untracked' || useGit.getState().overlay[entry.path] === 'untracked',
-      openInNewWindow: openDirInNewWindow,
-      dualPaneLeft: dir,
-      rename: () => {
-        void promptDialog('名前の変更', entry.name, { selectStem: entry.type !== 'dir' }).then((name) => {
-          if (name && name !== entry.name) void renameEntry(entry.path, name);
-        });
-      },
-    });
-    useContextMenu.getState().open(e.clientX, e.clientY, items);
+    const untracked = dirCode === 'untracked' || useGit.getState().overlay[entry.path] === 'untracked';
+    openMenuWithGitignore(e.clientX, e.clientY, entry.type === 'dir' ? entry.path : null, (gitignoreMissing) =>
+      entryMenuItems({
+        entry,
+        targets: [entry],
+        fileDir: dir,
+        untracked,
+        openInNewWindow: openDirInNewWindow,
+        dualPaneLeft: dir,
+        rename: () => {
+          void promptDialog('名前の変更', entry.name, { selectStem: entry.type !== 'dir' }).then((name) => {
+            if (name && name !== entry.name) void renameEntry(entry.path, name);
+          });
+        },
+        gitignoreMissing,
+      }),
+    );
   };
 
   const select = (rel: string) => {
@@ -361,8 +363,9 @@ export function ProjectTree({ repoRoot }: { repoRoot: string }) {
   /** 行以外の空白の右クリックメニュー。ファイルタブの空白と同じ項目を、リポジトリのルートを対象に出す */
   const openRootMenu = (e: React.MouseEvent) => {
     e.preventDefault();
-    const items = folderMenuItems({ dir: repoRoot, openInNewWindow: openDirInNewWindow, refresh });
-    useContextMenu.getState().open(e.clientX, e.clientY, items);
+    openMenuWithGitignore(e.clientX, e.clientY, repoRoot, (gitignoreMissing) =>
+      folderMenuItems({ dir: repoRoot, openInNewWindow: openDirInNewWindow, refresh, gitignoreMissing }),
+    );
   };
 
   const label = repoLabel || baseName(repoRoot) || repoRoot;

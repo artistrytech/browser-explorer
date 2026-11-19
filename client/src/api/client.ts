@@ -169,6 +169,7 @@ export const api = {
   list: (path: string) => get<{ path: string; entries: FsEntry[] }>(`/api/fs/list?path=${q(path)}`),
   stat: (path: string) =>
     get<FsEntry & { ctime: number; mode: number }>(`/api/fs/stat?path=${q(path)}`),
+  exists: (path: string) => get<{ exists: boolean }>(`/api/fs/exists?path=${q(path)}`),
   read: (path: string, encoding?: string) =>
     get<ReadResult>(`/api/fs/read?path=${q(path)}${encoding ? `&encoding=${q(encoding)}` : ''}`),
   /** ファイルの内容を Blob で取得 (Markdown プレビュー内の画像用) */

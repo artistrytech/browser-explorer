@@ -215,6 +215,8 @@ client/          # React + Vite + Zustand + Monaco Editor + xterm.js + React Flo
   上書きするときは、登録済みの他のリポジトリで使っているユーザ名 / メールアドレスを候補から選べる。
 - **Git Clone…**: Git 管理外のフォルダ/空白の右クリックから。ブランチ指定 / shallow /
   サブモジュール対応、進捗を WebSocket でストリーム表示。
+- **無視リスト (.gitignore)**: フォルダ/空白の右クリック「Git › 無視リスト (.gitignore)」で、そのフォルダに
+  空の .gitignore を作ってエディタで開く。.gitignore が既にあるフォルダには出さない (Git 管理外のフォルダにも出る)。
 
 ## AI チャット (Codex / Claude)
 

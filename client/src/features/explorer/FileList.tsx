@@ -10,7 +10,6 @@ import {
 } from '../../stores/settings';
 import { useGit, OverlayCode } from '../../stores/git';
 import { GitOverlay } from '../../components/GitOverlay';
-import { useContextMenu } from '../../components/ContextMenu';
 import {
   openWithDefault,
   copySelection,
@@ -19,7 +18,7 @@ import {
   deleteSelection,
   renameEntry,
 } from '../../lib/fileOps';
-import { entryMenuItems, folderMenuItems } from '../../lib/entryMenu';
+import { entryMenuItems, folderMenuItems, openMenuWithGitignore } from '../../lib/entryMenu';
 import { formatSize, formatDate, kindLabel, fileIcon, baseName } from '../../lib/paths';
 import { sortEntries } from '../../lib/entrySort';
 import { saveFocus, loadFocus, saveEnteredChild } from '../../lib/focusMemory';
@@ -54,7 +53,6 @@ export function FileList() {
   } = useExplorer();
   const { settings, update } = useSettings();
   const repoRoot = useGit((s) => s.repoRoot);
-  const openMenu = useContextMenu((s) => s.open);
   const containerRef = useRef<HTMLDivElement>(null);
   const [renameValue, setRenameValue] = useState('');
   const [dropTarget, setDropTarget] = useState<string | null>(null);
@@ -271,27 +269,37 @@ export function FileList() {
     else setSelection(selection, entry.path);
     containerRef.current?.focus();
     const sel = selectedSet.has(entry.path) ? selection : [entry.path];
-    const items = entryMenuItems({
-      entry,
-      targets: displayed.filter((d) => sel.includes(d.path)),
-      fileDir: path,
-      untracked: useGit.getState().overlay[entry.path] === 'untracked' || dirOverlay[entry.path] === 'untracked',
-      openInNewWindow,
-      rename: () => setRenaming(entry.path),
-    });
-    openMenu(e.clientX, e.clientY, items);
+    const targets = displayed.filter((d) => sel.includes(d.path));
+    const untracked = useGit.getState().overlay[entry.path] === 'untracked' || dirOverlay[entry.path] === 'untracked';
+    openMenuWithGitignore(
+      e.clientX,
+      e.clientY,
+      entry.type === 'dir' && targets.length === 1 ? entry.path : null,
+      (gitignoreMissing) =>
+        entryMenuItems({
+          entry,
+          targets,
+          fileDir: path,
+          untracked,
+          openInNewWindow,
+          rename: () => setRenaming(entry.path),
+          gitignoreMissing,
+        }),
+    );
   };
 
   const backgroundMenu = (e: React.MouseEvent) => {
     e.preventDefault();
     setSelection([]);
     // 空白 = カレントフォルダを対象とする (002.md §4.1 / §8)
-    const items = folderMenuItems({
-      dir: path,
-      openInNewWindow,
-      refresh: () => void useExplorer.getState().refresh(),
-    });
-    openMenu(e.clientX, e.clientY, items);
+    openMenuWithGitignore(e.clientX, e.clientY, path, (gitignoreMissing) =>
+      folderMenuItems({
+        dir: path,
+        openInNewWindow,
+        refresh: () => void useExplorer.getState().refresh(),
+        gitignoreMissing,
+      }),
+    );
   };
 
   // --- ドラッグ & ドロップ (Ctrl でコピー、通常は移動) ---

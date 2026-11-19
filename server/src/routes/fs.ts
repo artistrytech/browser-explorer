@@ -85,6 +85,11 @@ fsRouter.get('/stat', async (req, res) => {
   res.json(await statEntry(reqPath(req.query.path)));
 });
 
+/** 存在するか (無くてもエラーにしない。右クリックメニューの出し分けなど、頻繁な確認用) */
+fsRouter.get('/exists', async (req, res) => {
+  res.json({ exists: await exists(reqPath(req.query.path)) });
+});
+
 fsRouter.get('/read', async (req, res) => {
   const p = reqPath(req.query.path);
   const st = await fs.stat(p);

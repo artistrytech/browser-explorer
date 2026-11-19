@@ -194,6 +194,19 @@ export async function createFile(dir?: string, ext?: string): Promise<void> {
   }
 }
 
+/** dir に空の .gitignore を作ってエディタで開く (既にあれば作成せずエラーを表示) */
+export async function createGitignore(dir: string): Promise<void> {
+  const path = joinPath(dir, '.gitignore');
+  try {
+    await api.create(path);
+    await useExplorer.getState().refresh();
+    void useGit.getState().refreshStatus();
+    await useEditor.getState().open(path, 'edit');
+  } catch (e) {
+    toastError(e);
+  }
+}
+
 export async function renameEntry(path: string, newName: string): Promise<void> {
   const ex = useExplorer.getState();
   try {

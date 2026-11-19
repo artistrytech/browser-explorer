@@ -5,7 +5,7 @@
  */
 
 import { api } from '../api/client';
-import type { MenuItem } from '../components/ContextMenu';
+import { useContextMenu, type MenuItem } from '../components/ContextMenu';
 import { openCloneDialog } from '../features/git/CloneDialog';
 import { openGitInitDialog } from '../features/git/GitInitDialog';
 import { isMarkdownPath, openMarkdownPreview } from '../features/preview/MarkdownPreview';
@@ -22,6 +22,7 @@ import { copyPathItems } from './copyPath';
 import {
   copySelection,
   createFile,
+  createGitignore,
   createFolder,
   cutSelection,
   deleteSelection,
@@ -147,6 +148,40 @@ export function gitContextItems(targetPath: string, isFile: boolean, isDir: bool
 }
 
 /**
+ * 「無視リスト (.gitignore)」: dir に .gitignore が無いとき (gitignoreMissing) だけ出す。
+ * .git フォルダの中には出さない
+ */
+function gitignoreItems(dir: string, gitignoreMissing: boolean | undefined): CfgMenuItem[] {
+  if (!gitignoreMissing || /\/\.git(\/|$)/.test(dir)) return [];
+  return [{ id: 'gitIgnore', label: '無視リスト (.gitignore)', action: () => void createGitignore(dir) }];
+}
+
+/**
+ * 右クリックメニューを開き、dir (null なら確認しない) に .gitignore が無いと分かったら
+ * 「無視リスト (.gitignore)」を加えたメニューに差し替える。
+ * 存在確認を待たずに開くので、確認が終わるまでは項目が出ない (通常はサブメニューを開く前に終わる)
+ */
+export function openMenuWithGitignore(
+  x: number,
+  y: number,
+  dir: string | null,
+  build: (gitignoreMissing: boolean) => MenuItem[],
+): void {
+  const items = build(false);
+  useContextMenu.getState().open(x, y, items);
+  if (!dir) return;
+  void api
+    .exists(`${dir.replace(/\/$/, '')}/.gitignore`)
+    .then(({ exists }) => {
+      const menu = useContextMenu.getState();
+      // 確認中に閉じた / 別のメニューを開いた場合は何もしない
+      if (exists || !menu.visible || menu.items !== items) return;
+      useContextMenu.setState({ items: build(true) });
+    })
+    .catch(() => undefined);
+}
+
+/**
  * 「追加」系統: dir に新規ファイル / 新規フォルダを作る。
  * 新規ファイルの拡張子は作成した履歴からサブメニューで選ぶ (「その他…」は拡張子を名前と一緒に入力する)
  */
@@ -180,6 +215,8 @@ export interface EntryMenuOptions {
   dualPaneLeft?: string;
   /** 「名前の変更」 */
   rename: () => void;
+  /** entry (フォルダ) に .gitignore が無いか (「無視リスト (.gitignore)」を出すか。openMenuWithGitignore で判定) */
+  gitignoreMissing?: boolean;
 }
 
 /** ファイル / フォルダの右クリックメニュー。contextMenu 設定で間引いた結果を返す */
@@ -248,13 +285,12 @@ export function entryMenuItems(opts: EntryMenuOptions): MenuItem[] {
 
   // 「Git」系統 (文脈依存項目 + リポジトリ操作)
   const rel = repoRelOf(entry.path);
-  const gitGroup: CfgMenuItem[] = [
-    ...gitContextItems(entry.path, !isDir, isDir),
-    ...gitRepoItems(sel),
+  const ignoreItems: CfgMenuItem[] = [
+    // .gitignore の無いフォルダ (1 件選択時) に .gitignore を作る
+    ...(isDir && single ? gitignoreItems(entry.path, opts.gitignoreMissing) : []),
     // 未追跡のエントリ (1 件選択時) を .git/info/exclude に追加する。追跡済み / 無視済みや複数選択では出さない
     ...(repoRoot && single && rel && opts.untracked
       ? [
-          { separator: true },
           {
             id: 'gitExclude',
             label: '未追跡ファイルを除外する',
@@ -262,6 +298,11 @@ export function entryMenuItems(opts: EntryMenuOptions): MenuItem[] {
           },
         ]
       : []),
+  ];
+  const gitGroup: CfgMenuItem[] = [
+    ...gitContextItems(entry.path, !isDir, isDir),
+    ...gitRepoItems(sel),
+    ...(ignoreItems.length > 0 ? [{ separator: true }, ...ignoreItems] : []),
     ...tools.take('Git'),
   ];
 
@@ -311,10 +352,12 @@ export interface FolderMenuOptions {
   openInNewWindow: (dir: string) => void;
   /** 「最新の情報に更新」 */
   refresh: () => void;
+  /** dir に .gitignore が無いか (「無視リスト (.gitignore)」を出すか。openMenuWithGitignore で判定) */
+  gitignoreMissing?: boolean;
 }
 
 /** 空白の右クリックメニュー (対象はフォルダ dir。002.md §4.1 / §8)。contextMenu 設定で間引いた結果を返す */
-export function folderMenuItems({ dir, openInNewWindow, refresh }: FolderMenuOptions): MenuItem[] {
+export function folderMenuItems({ dir, openInNewWindow, refresh, gitignoreMissing }: FolderMenuOptions): MenuItem[] {
   const pinned = useSettings.getState().isPinned(dir);
   const { clipboard } = useExplorer.getState();
   const { platform, menuConfig } = useUi.getState();
@@ -328,7 +371,11 @@ export function folderMenuItems({ dir, openInNewWindow, refresh }: FolderMenuOpt
     ...osMenuItems(dir, platform),
     ...tools.take('開く'),
   ];
-  const gitGroup: CfgMenuItem[] = [...gitContextItems(dir, false, true), ...tools.take('Git')];
+  const gitGroup: CfgMenuItem[] = [
+    ...gitContextItems(dir, false, true),
+    ...(gitignoreMissing ? [{ separator: true }, ...gitignoreItems(dir, gitignoreMissing)] : []),
+    ...tools.take('Git'),
+  ];
 
   const items: CfgMenuItem[] = [
     { id: 'groupAdd', label: '追加', submenu: addGroupItems(dir) },
