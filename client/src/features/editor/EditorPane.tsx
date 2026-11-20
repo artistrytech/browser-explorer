@@ -18,6 +18,8 @@ import {
   zoomPreviewBy,
   togglePreviewOutline,
 } from '../preview/MarkdownPreview';
+import { PenIcon } from '../../components/PenIcon';
+import { EyeIcon, FullscreenIcon, OutlineIcon, ReloadIcon, SaveIcon } from './EditorIcons';
 import styles from './EditorPane.module.scss';
 import { createCssModuleClassNames } from '../../lib/cssModule';
 
@@ -235,6 +237,22 @@ export function EditorPane() {
     await reload(activeTab.path, activeTab.encoding);
   };
 
+  /** 保存の ▾ メニュー。ボタンの下に開く */
+  const openSaveMenu = (e: React.MouseEvent) => {
+    const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    const dirtyCount = tabs.filter((t) => t.dirty).length;
+    useContextMenu.getState().open(r.left, r.bottom + 2, [
+      { label: '上書き保存', detail: 'Ctrl+S', disabled: !activeTab, action: () => void save() },
+      { label: '名前を付けて保存…', disabled: !activeTab, action: () => void doSaveAs() },
+      { separator: true },
+      {
+        label: 'すべて保存',
+        detail: `Ctrl+Shift+S${dirtyCount > 0 ? ` — 未保存 ${dirtyCount} 件` : ''}`,
+        action: () => void saveAll(),
+      },
+    ]);
+  };
+
   return (
     <div className={cx("editor-pane")}>
       <div className={cx("editor-tabs")}>
@@ -270,46 +288,53 @@ export function EditorPane() {
             </button>
           </div>
         ))}
-        <span className={cx("editor-tab-actions")}>
-          {isMarkdown && (
-            <>
-              {/* Markdown: 編集 / プレビューの切り替え */}
-              <span className={cx('btn-group')}>
-                <button
-                  className={cx(`status-btn${previewing ? '' : ' on'}`)}
-                  title="編集する"
-                  onClick={() => togglePreview(false)}
-                >
-                  ✎ 編集
-                </button>
-                <button
-                  className={cx(`status-btn${previewing ? ' on' : ''}`)}
-                  title="プレビューを表示する"
-                  onClick={() => togglePreview(true)}
-                >
-                  👁 プレビュー
-                </button>
-              </span>
-              {previewing && <PreviewControls />}
-              <span className={cx('actions-sep')} />
-            </>
-          )}
+      </div>
+      {/* 操作はタブの下の段にまとめる (タブが増えてもボタンが押し出されないように) */}
+      <div className={cx('editor-toolbar')}>
+        {isMarkdown && (
+          <span className={cx('toolbar-group')}>
+            {/* Markdown: 編集 / プレビューの切り替え */}
+            <span className={cx('btn-group')}>
+              <button
+                className={cx(`tool-btn${previewing ? '' : ' on'}`)}
+                title="編集する"
+                onClick={() => togglePreview(false)}
+              >
+                <PenIcon size={14} />
+              </button>
+              <button
+                className={cx(`tool-btn${previewing ? ' on' : ''}`)}
+                title="プレビューを表示する"
+                onClick={() => togglePreview(true)}
+              >
+                <EyeIcon />
+              </button>
+            </span>
+            {previewing && <PreviewControls />}
+          </span>
+        )}
+        <span className={cx('toolbar-group end')}>
           <button
-            className={cx("status-btn")}
-            title="ファイルを開き直す (ステータスバーで選んだエンコーディングで読み込む)"
+            className={cx('tool-btn')}
+            title="再読込 — ファイルを開き直す (ステータスバーで選んだエンコーディングで読み込む)"
             onClick={() => void doReload()}
           >
-            再読込
+            <ReloadIcon />
           </button>
-          <button className={cx("status-btn")} title="上書き保存 (Ctrl+S)" onClick={() => void save()}>
-            保存
-          </button>
-          <button className={cx("status-btn")} title="名前を付けて保存" onClick={() => void doSaveAs()}>
-            別名保存
-          </button>
-          <button className={cx("status-btn")} title="すべて保存 (Ctrl+Shift+S)" onClick={() => void saveAll()}>
-            すべて保存
-          </button>
+          <span className={cx('actions-sep')} />
+          {/* 保存: 本体は上書き保存、▾ で別名保存・すべて保存 */}
+          <span className={cx('split-btn')}>
+            <button className={cx('tool-btn')} title="上書き保存 (Ctrl+S)" onClick={() => void save()}>
+              <SaveIcon />
+            </button>
+            <button
+              className={cx('tool-btn narrow')}
+              title="保存のメニュー (名前を付けて保存・すべて保存)"
+              onClick={(e) => openSaveMenu(e)}
+            >
+              ▾
+            </button>
+          </span>
         </span>
       </div>
       <div className={cx('editor-body')}>
@@ -331,27 +356,28 @@ function PreviewControls() {
   const setFullscreen = useMarkdownPreview((s) => s.setFullscreen);
   return (
     <>
+      <span className={cx('actions-sep')} />
       <button
-        className={cx(`status-btn${showOutline ? ' on' : ''}`)}
+        className={cx(`tool-btn${showOutline ? ' on' : ''}`)}
         title={showOutline ? '見出し一覧を隠す' : '見出し一覧を表示する'}
         onClick={togglePreviewOutline}
       >
-        ☰ 見出し
+        <OutlineIcon />
       </button>
       <span className={cx('btn-group')}>
         <button
-          className={cx('status-btn')}
+          className={cx('tool-btn')}
           title="縮小 (Ctrl+−)"
           disabled={zoom <= PREVIEW_ZOOM_MIN}
           onClick={() => zoomPreviewBy(-1)}
         >
           −
         </button>
-        <button className={cx('status-btn zoom-value')} title="拡大率をリセット (Ctrl+0)" onClick={() => setPreviewZoom(100)}>
+        <button className={cx('tool-btn zoom-value')} title="拡大率をリセット (Ctrl+0)" onClick={() => setPreviewZoom(100)}>
           {zoom}%
         </button>
         <button
-          className={cx('status-btn')}
+          className={cx('tool-btn')}
           title="拡大 (Ctrl++)"
           disabled={zoom >= PREVIEW_ZOOM_MAX}
           onClick={() => zoomPreviewBy(1)}
@@ -359,8 +385,8 @@ function PreviewControls() {
           +
         </button>
       </span>
-      <button className={cx('status-btn')} title="全画面モード (Esc で終了)" onClick={() => setFullscreen(true)}>
-        ⛶ 全画面
+      <button className={cx('tool-btn')} title="全画面モード (Esc で終了)" onClick={() => setFullscreen(true)}>
+        <FullscreenIcon />
       </button>
     </>
   );

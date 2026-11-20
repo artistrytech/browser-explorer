@@ -1,30 +1,3 @@
-.status-btn {
-  border: 1px solid var(--border);
-  background: var(--bg);
-  border-radius: 3px;
-  padding: 1px 8px;
-  cursor: pointer;
-  font-size: 12px;
-  color: var(--text);
-}
-
-.status-btn:hover:not(:disabled) {
-  background: var(--bg-hover);
-}
-
-.status-btn:disabled {
-  opacity: 0.45;
-}
-
-.status-btn.on {
-  border-color: var(--accent);
-  color: var(--accent);
-}
-
-.status-btn.danger {
-  color: var(--danger);
-}
-
 .editor-pane {
   display: flex;
   flex-direction: column;
@@ -76,57 +49,128 @@
   color: var(--danger);
 }
 
-.editor-tab-actions {
-  margin-left: auto;
+/* タブの下の段: 左に表示の切り替え (Markdown)、右にファイル操作 */
+.editor-toolbar {
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 0 10px;
+  gap: 8px;
+  padding: 2px 8px;
+  min-height: 28px;
+  box-sizing: border-box;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg);
+  overflow-x: auto;
+  flex: none;
+}
+
+.toolbar-group {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.toolbar-group.end {
+  margin-left: auto;
+}
+
+/* アイコンだけのボタン (説明は title で出す) */
+.tool-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  height: 22px;
+  padding: 0 4px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: none;
+  color: var(--text-dim);
+  font-size: 13px;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  flex: none;
+}
+
+.tool-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.tool-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.tool-btn.on {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+/* ▾ (メニューを開く) は細くする */
+.tool-btn.narrow {
+  min-width: 14px;
+  padding: 0 2px;
+  font-size: 10px;
 }
 
 .actions-sep {
   width: 1px;
-  align-self: stretch;
-  margin: 4px 2px;
+  height: 16px;
+  margin: 0 4px;
   background: var(--border);
+  flex: none;
 }
 
 /* 隣り合うボタンをつなげて 1 つのグループに見せる (編集 / プレビュー、拡大率) */
 .btn-group {
   display: inline-flex;
   align-items: center;
+  border: 1px solid var(--border);
+  border-radius: 4px;
 
-  .status-btn {
+  .tool-btn {
+    height: 20px;
+    border: none;
     border-radius: 0;
-    min-width: 24px;
-    white-space: nowrap;
   }
 
-  .status-btn:first-child {
+  .tool-btn:first-child {
     border-radius: 3px 0 0 3px;
   }
 
-  .status-btn:last-child {
+  .tool-btn:last-child {
     border-radius: 0 3px 3px 0;
   }
 
-  .status-btn + .status-btn {
-    border-left: none;
+  .tool-btn + .tool-btn {
+    border-left: 1px solid var(--border);
   }
 
-  .status-btn.on + .status-btn,
-  .status-btn + .status-btn.on {
-    border-left: 1px solid var(--accent);
+  .tool-btn.on {
+    background: var(--bg-selected);
+    color: var(--accent);
+  }
+}
+
+/* 保存と ▾ をひと続きのボタンに見せる */
+.split-btn {
+  display: inline-flex;
+  align-items: center;
+
+  .tool-btn:first-child {
+    border-radius: 4px 0 0 4px;
+  }
+
+  .tool-btn:last-child {
+    border-radius: 0 4px 4px 0;
   }
 }
 
 .zoom-value {
-  min-width: 48px;
+  min-width: 42px;
+  font-size: 11px;
   font-variant-numeric: tabular-nums;
-}
-
-.editor-tab-actions > .status-btn {
-  white-space: nowrap;
 }
 
 .editor-body {
