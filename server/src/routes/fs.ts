@@ -13,6 +13,7 @@ import {
 } from '../services/fsService.js';
 import { decodeBuffer, encodeContent, isProbablyBinary, Eol } from '../services/encoding.js';
 import { listNewFileExts, addNewFileExt } from '../services/stateStore.js';
+import { restoreFromTrash } from '../services/trashRestore.js';
 
 const MAX_READ_SIZE = 20 * 1024 * 1024; // 20MB
 
@@ -191,19 +192,52 @@ fsRouter.post('/move', async (req, res) => {
   const { src, destDir } = req.body as { src: string[]; destDir: string };
   reqPath(destDir);
   const moved: string[] = [];
+  /** 移動元 → 移動先の対応 (同名があると移動先は連番になる。「元に戻す」で使う) */
+  const items: { src: string; dest: string }[] = [];
   for (const s of src ?? []) {
     if (norm(path.dirname(s)) === norm(destDir)) continue; // 同一フォルダへの移動は無視
     const dest = await uniqueDest(destDir, path.basename(s));
-    await fs.rename(s, dest).catch(async (e: NodeJS.ErrnoException) => {
-      if (e.code === 'EXDEV') {
-        // 別ドライブ間はコピー + 削除
-        await fs.cp(s, dest, { recursive: true });
-        await fs.rm(s, { recursive: true });
-      } else {
-        throw e;
-      }
-    });
+    await moveOne(s, dest);
     moved.push(norm(dest));
+    items.push({ src: norm(s), dest: norm(dest) });
+  }
+  res.json({ ok: true, moved, items });
+});
+
+/** rename で移動する。別ドライブ間はコピー + 削除 */
+async function moveOne(s: string, dest: string): Promise<void> {
+  await fs.rename(s, dest).catch(async (e: NodeJS.ErrnoException) => {
+    if (e.code !== 'EXDEV') throw e;
+    await fs.cp(s, dest, { recursive: true });
+    await fs.rm(s, { recursive: true });
+  });
+}
+
+/**
+ * 項目を指定のパスへ戻す (移動・名前の変更の「元に戻す」用)。
+ * 戻し先に別の項目があれば上書きも連番もせずに 409 (1 件でもあれば何もしない)
+ */
+fsRouter.post('/relocate', async (req, res) => {
+  const raw = (req.body as { items?: { from: unknown; to: unknown }[] }).items;
+  if (!Array.isArray(raw) || raw.length === 0) {
+    res.status(400).json({ error: 'bad_request', message: 'items is required' });
+    return;
+  }
+  const items = raw.map((i) => ({ from: reqPath(i.from), to: reqPath(i.to) }));
+  for (const { from, to } of items) {
+    // 大文字小文字だけの名前の変更を戻す場合は同じ対象なので衝突ではない
+    if (!samePath(from, to) && (await exists(to))) {
+      res.status(409).json({
+        error: 'exists',
+        message: `戻し先に同じ名前の項目があります: ${path.basename(to)}`,
+      });
+      return;
+    }
+  }
+  const moved: string[] = [];
+  for (const { from, to } of items) {
+    await moveOne(from, to);
+    moved.push(norm(to));
   }
   res.json({ ok: true, moved });
 });
@@ -385,6 +419,8 @@ fsRouter.delete('/delete', async (req, res) => {
     res.status(400).json({ error: 'bad_request', message: 'paths is required' });
     return;
   }
+  // ゴミ箱からの復元 (/trash/restore) で、この時刻以降に削除された項目を探す
+  const deletedAt = Date.now();
   if (permanent === true) {
     for (const p of paths) {
       await fs.rm(p, { recursive: true, force: true });
@@ -392,7 +428,18 @@ fsRouter.delete('/delete', async (req, res) => {
   } else {
     await trash(paths.map((p) => path.normalize(p)));
   }
-  res.json({ ok: true });
+  res.json({ ok: true, deletedAt });
+});
+
+/** ゴミ箱に送った項目を元の場所へ戻す (Windows のみ。since は /delete が返した deletedAt) */
+fsRouter.post('/trash/restore', async (req, res) => {
+  const { paths, since } = req.body as { paths?: unknown; since?: unknown };
+  if (!Array.isArray(paths) || paths.length === 0 || typeof since !== 'number') {
+    res.status(400).json({ error: 'bad_request', message: 'paths and since are required' });
+    return;
+  }
+  const restored = await restoreFromTrash(paths.map(reqPath), since);
+  res.json({ ok: true, restored });
 });
 
 fsRouter.get('/search', async (req, res) => {

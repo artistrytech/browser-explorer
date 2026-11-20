@@ -210,10 +210,14 @@ function addGroupItems(dir: string, onDone?: CreatedFn): CfgMenuItem[] {
   ];
 }
 
-/** 「削除」系統の既定項目 (ゴミ箱に移動 / 完全に削除) */
-function deleteGroupItems(sel: string[], onDone?: DeletedFn): CfgMenuItem[] {
+/** 「削除」系統の既定項目 (ゴミ箱に移動 / 完全に削除)。undoable ならゴミ箱に移動を「元に戻す」で取り消せる */
+function deleteGroupItems(sel: string[], onDone?: DeletedFn, undoable?: boolean): CfgMenuItem[] {
   return [
-    { id: 'delete', label: 'ゴミ箱に移動', action: () => void deleteSelection(false, sel).then((ok) => onDone?.(ok)) },
+    {
+      id: 'delete',
+      label: 'ゴミ箱に移動',
+      action: () => void deleteSelection(false, sel, { undoable }).then((ok) => onDone?.(ok)),
+    },
     {
       id: 'deletePermanent',
       label: '完全に削除',
@@ -240,6 +244,8 @@ export interface EntryMenuOptions {
   rename: () => void;
   /** entry (フォルダ) に .gitignore が無いか (「無視リスト (.gitignore)」を出すか。openMenuWithGitignore で判定) */
   gitignoreMissing?: boolean;
+  /** 「ゴミ箱に移動」の後に「元に戻す」付きのトーストを出す (プロジェクトツリー) */
+  undoableDelete?: boolean;
 }
 
 /** ファイル / フォルダの右クリックメニュー。contextMenu 設定で間引いた結果を返す */
@@ -300,7 +306,10 @@ export function entryMenuItems(opts: EntryMenuOptions): MenuItem[] {
   ];
 
   // 「削除」系統
-  const deleteGroup: CfgMenuItem[] = [...deleteGroupItems(sel), ...tools.take('削除')];
+  const deleteGroup: CfgMenuItem[] = [
+    ...deleteGroupItems(sel, undefined, opts.undoableDelete),
+    ...tools.take('削除'),
+  ];
 
   // 「Git」系統 (文脈依存項目 + リポジトリ操作)
   const rel = repoRelOf(entry.path);

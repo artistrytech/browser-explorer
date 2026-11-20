@@ -7,24 +7,39 @@ export interface Toast {
   message: string;
   /** エラーに対応するサーバ側のリクエスト ID (アプリログで検索できる) */
   requestId?: string | null;
+  /** トースト内のボタン (「元に戻す」など)。押すとトーストを閉じてから run を呼ぶ */
+  action?: ToastAction;
+}
+
+export interface ToastAction {
+  label: string;
+  run: () => void;
+}
+
+export interface ToastOptions {
+  action?: ToastAction;
+  /** 表示時間 (ミリ秒)。省略時はエラー 6 秒・それ以外 3 秒 */
+  duration?: number;
 }
 
 let nextId = 1;
 
 interface ToastStore {
   toasts: Toast[];
-  show: (kind: Toast['kind'], message: string, requestId?: string | null) => void;
+  /** 表示したトーストの id を返す */
+  show: (kind: Toast['kind'], message: string, requestId?: string | null, opts?: ToastOptions) => number;
   dismiss: (id: number) => void;
 }
 
 export const useToast = create<ToastStore>((set) => ({
   toasts: [],
-  show: (kind, message, requestId) => {
+  show: (kind, message, requestId, opts) => {
     const id = nextId++;
-    set((s) => ({ toasts: [...s.toasts, { id, kind, message, requestId }] }));
+    set((s) => ({ toasts: [...s.toasts, { id, kind, message, requestId, action: opts?.action }] }));
     setTimeout(() => {
       set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) }));
-    }, kind === 'error' ? 6000 : 3000);
+    }, opts?.duration ?? (kind === 'error' ? 6000 : 3000));
+    return id;
   },
   dismiss: (id) => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })),
 }));

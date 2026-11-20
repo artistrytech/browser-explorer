@@ -184,8 +184,12 @@ export const api = {
   newFileExts: () => get<{ exts: string[] }>('/api/fs/new-file-exts'),
   rename: (path: string, newName: string) =>
     post<{ ok: true; path: string }>('/api/fs/rename', { path, newName }),
+  /** items: 移動元 → 移動先 (同名があると連番) の対応。同じフォルダへの移動は含まない */
   move: (src: string[], destDir: string) =>
-    post<{ ok: true; moved: string[] }>('/api/fs/move', { src, destDir }),
+    post<{ ok: true; moved: string[]; items: { src: string; dest: string }[] }>('/api/fs/move', { src, destDir }),
+  /** from を to へ戻す (移動・名前の変更の「元に戻す」用。to に別の項目があれば 409 で何もしない) */
+  relocate: (items: { from: string; to: string }[]) =>
+    post<{ ok: true; moved: string[] }>('/api/fs/relocate', { items }),
   copy: (src: string[], destDir: string) =>
     post<{ ok: true; copied: string[] }>('/api/fs/copy', { src, destDir }),
   /** コピー / 移動の事前確認 (対象ごとの情報と、コピー先での衝突) */
@@ -194,8 +198,12 @@ export const api = {
   /** 確認付きのコピー / 移動。項目ごとの結果を返す (途中で失敗しても残りを続ける) */
   transfer: (op: TransferOp, destDir: string, items: { src: string; onConflict?: TransferConflictMode }[]) =>
     post<{ results: TransferResult[] }>('/api/fs/transfer', { op, destDir, items }),
+  /** deletedAt: 削除を始めた時刻 (ゴミ箱からの復元 trashRestore に渡す) */
   delete: (paths: string[], permanent = false) =>
-    del<{ ok: true }>('/api/fs/delete', { paths, permanent }),
+    del<{ ok: true; deletedAt: number }>('/api/fs/delete', { paths, permanent }),
+  /** ゴミ箱に送った paths を元の場所へ戻す (Windows のみ。since は delete の deletedAt) */
+  trashRestore: (paths: string[], since: number) =>
+    post<{ ok: true; restored: string[] }>('/api/fs/trash/restore', { paths, since }),
   search: (dir: string, query: string) =>
     get<{ results: FsEntry[] }>(`/api/fs/search?dir=${q(dir)}&query=${q(query)}`),
 

@@ -115,8 +115,79 @@ export async function paste(destDir?: string): Promise<void> {
   }
 }
 
+/** 「元に戻す」付きのトーストの id。直近の 1 操作だけを戻せるよう、新しい操作のトーストを出すときに閉じる */
+let undoToastId: number | null = null;
+
+/** 操作の後に一覧と Git の状態を取り直す (プロジェクトツリーは Git の状態の更新を契機に中身を取り直す) */
+async function refreshAfterChange(): Promise<void> {
+  await useExplorer.getState().refresh();
+  void useGit.getState().refreshStatus();
+}
+
+/** 「元に戻す」ボタン付きの成功トーストを出す。ボタンは 1 回だけ効く */
+function showUndoToast(message: string, undo: () => Promise<unknown>): void {
+  const toast = useToast.getState();
+  if (undoToastId !== null) toast.dismiss(undoToastId);
+  let used = false;
+  const id = toast.show('success', message, null, {
+    duration: 8000,
+    action: {
+      label: '元に戻す',
+      run: () => {
+        if (used) return;
+        used = true;
+        if (undoToastId === id) undoToastId = null;
+        void undo()
+          .then(() => useToast.getState().show('info', '元に戻しました'))
+          .catch(toastError)
+          .finally(() => void refreshAfterChange());
+      },
+    },
+  });
+  undoToastId = id;
+}
+
+/** 操作対象の表示名 (1 件なら「名前」、複数なら件数) */
+function targetLabel(paths: string[]): string {
+  return paths.length === 1 ? `「${baseName(paths[0])}」` : `${paths.length} 項目`;
+}
+
+export interface UndoableOptions {
+  /** 「元に戻す」付きのトーストを出す */
+  undoable?: boolean;
+}
+
+/**
+ * src を destDir へ移動する (同じフォルダへの移動は何もしない。同名があれば連番)。
+ * 移動元 → 移動先の対応を返す (失敗は null)
+ */
+export async function moveEntries(
+  src: string[],
+  destDir: string,
+  opts?: UndoableOptions,
+): Promise<{ src: string; dest: string }[] | null> {
+  try {
+    // items が無い (古いサーバ) 場合は「元に戻す」を出さない
+    const items = (await api.move(src, destDir)).items ?? [];
+    await refreshAfterChange();
+    if (opts?.undoable && items.length > 0) {
+      showUndoToast(`${targetLabel(items.map((i) => i.src))}を「${baseName(destDir) || destDir}」へ移動しました`, () =>
+        api.relocate(items.map((i) => ({ from: i.dest, to: i.src }))),
+      );
+    }
+    return items;
+  } catch (e) {
+    toastError(e);
+    return null;
+  }
+}
+
 /** paths を省略すると一覧の選択を削除する。削除したら true (取り消し・失敗は false) */
-export async function deleteSelection(permanent: boolean, paths?: string[]): Promise<boolean> {
+export async function deleteSelection(
+  permanent: boolean,
+  paths?: string[],
+  opts?: UndoableOptions,
+): Promise<boolean> {
   const ex = useExplorer.getState();
   const selection = paths ?? ex.selection;
   if (selection.length === 0) return false;
@@ -131,12 +202,15 @@ export async function deleteSelection(permanent: boolean, paths?: string[]): Pro
     if (!ok) return false;
   }
   try {
-    await api.delete(selection, permanent);
-    useToast
-      .getState()
-      .show('success', permanent ? '完全に削除しました' : 'ゴミ箱に移動しました');
-    await ex.refresh();
-    void useGit.getState().refreshStatus();
+    const { deletedAt } = await api.delete(selection, permanent);
+    // ゴミ箱からの復元はサーバが Windows のときだけ対応
+    if (!permanent && opts?.undoable && typeof deletedAt === 'number' && useUi.getState().platform === 'win32') {
+      const targets = [...selection];
+      showUndoToast(`${targetLabel(targets)}をゴミ箱に移動しました`, () => api.trashRestore(targets, deletedAt));
+    } else {
+      useToast.getState().show('success', permanent ? '完全に削除しました' : 'ゴミ箱に移動しました');
+    }
+    await refreshAfterChange();
     return true;
   } catch (e) {
     toastError(e);
@@ -217,14 +291,20 @@ export async function createGitignore(dir: string): Promise<void> {
   }
 }
 
-export async function renameEntry(path: string, newName: string): Promise<void> {
-  const ex = useExplorer.getState();
+/** 名前を変更する。変更後のパスを返す (失敗は null) */
+export async function renameEntry(path: string, newName: string, opts?: UndoableOptions): Promise<string | null> {
   try {
-    await api.rename(path, newName);
-    await ex.refresh();
-    void useGit.getState().refreshStatus();
+    const { path: dest } = await api.rename(path, newName);
+    await refreshAfterChange();
+    if (opts?.undoable) {
+      showUndoToast(`「${baseName(path)}」の名前を「${newName}」に変更しました`, () =>
+        api.relocate([{ from: dest, to: path }]),
+      );
+    }
+    return dest;
   } catch (e) {
     toastError(e);
+    return null;
   }
 }
 

@@ -5,7 +5,7 @@ import { useEditor } from '../stores/editor';
 import { useGit, type OverlayCode } from '../stores/git';
 import { useSettings } from '../stores/settings';
 import { useUi } from '../stores/ui';
-import { openWithDefault, renameEntry } from '../lib/fileOps';
+import { deleteSelection, moveEntries, openWithDefault, renameEntry } from '../lib/fileOps';
 import { entryMenuItems, folderMenuItems, openMenuWithGitignore } from '../lib/entryMenu';
 import { openDirInNewWindow } from '../lib/openMenu';
 import { promptDialog } from '../stores/dialog';
@@ -55,6 +55,17 @@ function parentRel(rel: string): string {
   return rel.includes('/') ? rel.slice(0, rel.lastIndexOf('/')) : '';
 }
 
+/** rel が dir の配下か (dir 自身は含まない。dir が '' (ルート) なら常に配下) */
+function isUnderRel(rel: string, dir: string): boolean {
+  return dir === '' ? rel !== '' : rel.startsWith(`${dir}/`);
+}
+
+/** ドラッグするエントリのパス (JSON 配列)。ファイル一覧と同じ形式なので、ツリーと一覧の間でも移動できる */
+const DRAG_TYPE = 'application/x-entries';
+
+/** ドラッグ中に閉じたフォルダの上で待つと開くまでの時間 (ミリ秒) */
+const DRAG_EXPAND_DELAY = 700;
+
 /**
  * ファイルタブの表示中のフォルダを dir にする。ファイルタブ以外 (エディタ・ログ等) を開いているときは
  * タブを切り替えず、履歴にも積まずに URL の path だけ差し替える
@@ -99,7 +110,10 @@ function RefreshIcon() {
  *   ファイルのクリックでそのファイルを開く (一覧のダブルクリックと同じ既定の開き方)
  * - 右クリックはファイルタブと同じメニュー。行以外の空白ではリポジトリのルートを対象にする
  * - Git の状態はファイル一覧と同じマーク (✔ ● ＋ ？ ⚠ －) をアイコンの右下に重ねて表示する
- * - ↑↓ で選択の移動、→ / ← で展開 / 折り畳み (親へ移動)、Enter で開く
+ * - ↑↓ で選択の移動、→ / ← で展開 / 折り畳み (親へ移動)、Enter で開く、F2 で名前の変更、
+ *   Delete でゴミ箱へ (Shift+Delete は完全に削除)
+ * - 行をフォルダ (ファイルの上ならそのフォルダ、空白ならルート) へドラッグ & ドロップで移動する。
+ *   移動・名前の変更・ゴミ箱への削除はトーストの「元に戻す」で直近の 1 操作だけ戻せる
  */
 export function ProjectTree({ repoRoot }: { repoRoot: string }) {
   const status = useGit((s) => s.status);
@@ -122,6 +136,12 @@ export function ProjectTree({ repoRoot }: { repoRoot: string }) {
   const statusKey = useRef<Record<string, string>>({});
   const expandedRef = useRef(expanded);
   expandedRef.current = expanded;
+  /** ドロップ先のフォルダ (リポジトリ相対。'' はルート = 空白)。ドラッグ中でなければ null */
+  const [dropTarget, setDropTarget] = useState<string | null>(null);
+  /** ツリーからドラッグ中の項目の絶対パス (dragover では dataTransfer の中身を読めないため控えておく) */
+  const dragSrc = useRef<string[] | null>(null);
+  /** ドラッグ中に閉じたフォルダを開くタイマー */
+  const expandTimer = useRef<{ rel: string; id: number } | null>(null);
 
   const absOf = useCallback(
     (rel: string) => (rel ? `${repoRoot.replace(/\/$/, '')}/${rel}` : repoRoot),
@@ -282,6 +302,47 @@ export function ProjectTree({ repoRoot }: { repoRoot: string }) {
     } else openWithDefault(entry);
   };
 
+  const select = (rel: string | null) => {
+    setSelected(rel);
+    pendingScroll.current = true;
+  };
+
+  /** 名前の変更・移動で rel が変わったら、展開状態も新しいパスへ引き継ぐ */
+  const moveExpanded = (from: string, to: string) => {
+    setExpanded((s) => {
+      if (![...s].some((r) => r === from || isUnderRel(r, from))) return s;
+      return new Set([...s].map((r) => (r === from ? to : isUnderRel(r, from) ? to + r.slice(from.length) : r)));
+    });
+  };
+
+  /** 名前の変更 (F2 / 右クリック)。変更後の項目を選択し、「元に戻す」付きのトーストを出す */
+  const renameRow = (entry: FsEntry, rel: string) => {
+    void promptDialog('名前の変更', entry.name, { selectStem: entry.type !== 'dir' }).then(async (name) => {
+      if (name && name !== entry.name) {
+        const dest = await renameEntry(entry.path, name, { undoable: true });
+        const destRel = dest ? relOf(dest, repoRoot) : null;
+        if (destRel) {
+          moveExpanded(rel, destRel);
+          select(destRel);
+        }
+      }
+      rootRef.current?.focus();
+    });
+  };
+
+  /**
+   * 削除 (Delete はゴミ箱へ、Shift+Delete は確認のうえ完全に削除)。
+   * 削除できたら次の行 (無ければ前の行) を選択する。ゴミ箱へ送った場合は「元に戻す」で戻せる
+   */
+  const deleteRow = (rel: string, path: string, permanent: boolean, entryRows: Extract<Row, { type: 'entry' }>[]) => {
+    const idx = entryRows.findIndex((r) => r.rel === rel);
+    const next = entryRows.slice(idx + 1).find((r) => !isUnderRel(r.rel, rel)) ?? entryRows[idx - 1];
+    void deleteSelection(permanent, [path], { undoable: true }).then((ok) => {
+      if (ok) select(next?.rel ?? null);
+      rootRef.current?.focus();
+    });
+  };
+
   /** 行の右クリックメニュー。ファイルタブの一覧と同じ項目を、右クリックした項目 1 件を対象に出す */
   const openRowMenu = (e: React.MouseEvent, entry: FsEntry, rel: string, dirCode: OverlayCode | undefined) => {
     e.preventDefault();
@@ -298,19 +359,11 @@ export function ProjectTree({ repoRoot }: { repoRoot: string }) {
         untracked,
         openInNewWindow: openDirInNewWindow,
         dualPaneLeft: dir,
-        rename: () => {
-          void promptDialog('名前の変更', entry.name, { selectStem: entry.type !== 'dir' }).then((name) => {
-            if (name && name !== entry.name) void renameEntry(entry.path, name);
-          });
-        },
+        rename: () => renameRow(entry, rel),
         gitignoreMissing,
+        undoableDelete: true,
       }),
     );
-  };
-
-  const select = (rel: string) => {
-    setSelected(rel);
-    pendingScroll.current = true;
   };
 
   const onKeyDown = (e: React.KeyboardEvent) => {
@@ -346,11 +399,118 @@ export function ProjectTree({ repoRoot }: { repoRoot: string }) {
         if (!cur) return;
         activate(cur.entry, cur.rel);
         break;
+      case 'F2':
+        if (!cur) return;
+        renameRow(cur.entry, cur.rel);
+        break;
+      case 'Delete':
+        if (!cur) return;
+        deleteRow(cur.rel, cur.entry.path, e.shiftKey, entryRows);
+        break;
       default:
         return;
     }
     e.preventDefault();
   };
+
+  // --- ドラッグ & ドロップ (フォルダへ移動。ファイルの上に落とすとそのファイルのフォルダへ、空白はルートへ) ---
+
+  const clearExpandTimer = () => {
+    if (expandTimer.current) window.clearTimeout(expandTimer.current.id);
+    expandTimer.current = null;
+  };
+
+  /** 閉じたフォルダの上でしばらく待ったら開く */
+  const scheduleExpand = (rel: string | null) => {
+    if (expandTimer.current?.rel === rel) return;
+    clearExpandTimer();
+    if (rel === null || expandedRef.current.has(rel)) return;
+    expandTimer.current = {
+      rel,
+      id: window.setTimeout(() => {
+        expandTimer.current = null;
+        setOpen(rel, true);
+      }, DRAG_EXPAND_DELAY),
+    };
+  };
+
+  const endDrag = () => {
+    dragSrc.current = null;
+    setDropTarget(null);
+    clearExpandTimer();
+  };
+
+  /** srcs を destRel へ移動できるか (自分自身・自分の配下・今と同じフォルダへは移動しない) */
+  const canMoveTo = (srcs: string[], destRel: string) =>
+    srcs.every((src) => {
+      const srcRel = relOf(src, repoRoot);
+      if (srcRel === null) return true; // リポジトリの外 (ファイル一覧から) は移動先だけ見る
+      return srcRel !== destRel && !isUnderRel(destRel, srcRel) && parentRel(srcRel) !== destRel;
+    });
+
+  const onDragStart = (e: React.DragEvent, entry: FsEntry, rel: string) => {
+    setSelected(rel);
+    dragSrc.current = [entry.path];
+    e.dataTransfer.setData(DRAG_TYPE, JSON.stringify([entry.path]));
+    // ファイル一覧へ落とした場合は Ctrl でコピーもできる (ツリーへ落とすと常に移動)
+    e.dataTransfer.effectAllowed = 'copyMove';
+  };
+
+  /** 行 (row が null なら空白) の上を通過中。ドロップできる場所なら受け入れて強調する */
+  const onDragOverTarget = (e: React.DragEvent, row: { entry: FsEntry; rel: string } | null) => {
+    if (!e.dataTransfer.types.includes(DRAG_TYPE)) return;
+    e.stopPropagation();
+    const destRel = row ? (row.entry.type === 'dir' ? row.rel : parentRel(row.rel)) : '';
+    scheduleExpand(row?.entry.type === 'dir' ? row.rel : null);
+    if (dragSrc.current && !canMoveTo(dragSrc.current, destRel)) {
+      // preventDefault しない = ドロップ不可 (禁止カーソル)
+      setDropTarget(null);
+      return;
+    }
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+    setDropTarget(destRel);
+  };
+
+  const onDragLeaveTree = (e: React.DragEvent) => {
+    // ツリーの外へ出たときだけ強調を消す (行から行への移動でも dragleave は起きる)
+    if (e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget)) return;
+    setDropTarget(null);
+    clearExpandTimer();
+  };
+
+  const onDrop = (e: React.DragEvent) => {
+    const destRel = dropTarget;
+    endDrag();
+    const raw = e.dataTransfer.getData(DRAG_TYPE);
+    if (!raw || destRel === null) return;
+    e.preventDefault();
+    e.stopPropagation();
+    let srcs: string[];
+    try {
+      srcs = JSON.parse(raw) as string[];
+    } catch {
+      return;
+    }
+    if (!Array.isArray(srcs) || srcs.length === 0 || !canMoveTo(srcs, destRel)) return;
+    void moveEntries(srcs, absOf(destRel), { undoable: true }).then((items) => {
+      if (!items || items.length === 0) return;
+      for (const { src, dest } of items) {
+        const from = relOf(src, repoRoot);
+        const to = relOf(dest, repoRoot);
+        if (from !== null && to !== null) moveExpanded(from, to);
+      }
+      // 移動した項目を選択して見える位置へ (1 件のとき)
+      const movedRel = items.length === 1 ? relOf(items[0].dest, repoRoot) : null;
+      if (movedRel) {
+        setSelected(movedRel);
+        reveal(movedRel);
+      }
+      rootRef.current?.focus();
+    });
+  };
+
+  useEffect(() => () => clearExpandTimer(), []);
 
   const collapseAll = () => setExpanded(new Set());
 
@@ -386,11 +546,14 @@ export function ProjectTree({ repoRoot }: { repoRoot: string }) {
       </div>
       <div
         ref={rootRef}
-        className={cx('project-tree side-body')}
+        className={cx(`project-tree side-body${dropTarget === '' ? ' drop-root' : ''}`)}
         role="tree"
         aria-label={label}
         tabIndex={0}
         onKeyDown={onKeyDown}
+        onDragOver={(e) => onDragOverTarget(e, null)}
+        onDragLeave={onDragLeaveTree}
+        onDrop={onDrop}
       >
         {rows.map((row) => {
           const indent = 4 + row.depth * 14;
@@ -414,12 +577,18 @@ export function ProjectTree({ repoRoot }: { repoRoot: string }) {
               aria-selected={active}
               data-selected={active}
               className={cx(
-                `side-item tree-item project-item${active ? ' active' : ''}${entry.hidden ? ' hidden-entry' : ''}`,
+                `side-item tree-item project-item${active ? ' active' : ''}${entry.hidden ? ' hidden-entry' : ''}${
+                  isDir && dropTarget === rel ? ' drop-target' : ''
+                }`,
               )}
               style={{ paddingLeft: indent }}
               title={entry.path}
+              draggable
               onClick={() => activate(entry, rel)}
               onContextMenu={(e) => openRowMenu(e, entry, rel, dirCode)}
+              onDragStart={(e) => onDragStart(e, entry, rel)}
+              onDragEnd={endDrag}
+              onDragOver={(e) => onDragOverTarget(e, { entry, rel })}
             >
               <span className={cx(`tree-twisty${isDir ? '' : ' leaf'}`)}>
                 <Chevron open={isOpen} />

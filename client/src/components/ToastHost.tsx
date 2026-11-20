@@ -13,6 +13,18 @@ export function ToastHost() {
       {toasts.map((t) => (
         <div key={t.id} className={cx(`toast ${t.kind}`)} onClick={() => dismiss(t.id)}>
           {t.message}
+          {t.action && (
+            <button
+              className={cx('toast-action')}
+              onClick={(e) => {
+                e.stopPropagation();
+                dismiss(t.id);
+                t.action?.run();
+              }}
+            >
+              {t.action.label}
+            </button>
+          )}
           {t.requestId && (
             <button
               className={cx('toast-rid')}

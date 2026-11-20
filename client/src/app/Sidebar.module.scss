@@ -390,6 +390,13 @@
   outline-offset: -1px;
 }
 
+/* ドラッグ & ドロップの移動先 (フォルダの行。空白の上ならツリー全体 = リポジトリのルート) */
+.project-item.drop-target,
+.project-tree.drop-root {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
 .project-item .tree-twisty {
   width: 16px;
 }
