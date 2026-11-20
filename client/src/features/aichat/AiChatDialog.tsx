@@ -31,8 +31,11 @@ const AGENTS: AiAgent[] = ['codex', 'claude'];
 const TEXTAREA_MIN_HEIGHT = 40;
 const TIMELINE_MIN_HEIGHT = 80;
 
-/** ページを開いてから最初に表示する送信欄か (前回の会話を続けず、「新規」から始める) */
-let firstComposer = true;
+/**
+ * ページを開いてから依頼を送った Box と AI の組 (`boxId:agent`)。
+ * 送信欄の「会話」はここにある組だけ最後の会話の継続を既定にし、それ以外は (リロード前の会話があっても)「新規」から始める
+ */
+const sentSinceLoad = new Set<string>();
 
 /**
  * AI チャット (VSCode の拡張機能のような Codex / Claude との対話)。
@@ -727,25 +730,26 @@ function Composer({ box }: { box: AiBox }) {
   const loadedTurns = useAiChat((s) => s.turns[box.id]);
   // 続けられる会話 (新しい順)。「会話」で選ぶ
   const threads = useMemo(() => continuableThreads(box, loadedTurns, agent), [box, loadedTurns, agent]);
+  // 「会話」の既定: ページを開いてからこの Box・AI で依頼を送っていれば最後の会話の継続、それ以外は新規
+  const defaultChoice = (): 'new' | number =>
+    canContinue && sentSinceLoad.has(`${box.id}:${agent}`) ? session!.thread : 'new';
   // 「会話」の選択: 新規 or 続ける会話の番号
-  const [choice, setChoice] = useState<'new' | number>(() =>
-    canContinue && !firstComposer ? session!.thread : 'new',
-  );
+  const [choice, setChoice] = useState<'new' | number>(defaultChoice);
   const thread = choice !== 'new' && threads.includes(choice) ? choice : null;
   const mode = thread !== null ? 'continue' : 'new';
   const [sending, setSending] = useState(false);
   const textRef = useRef<HTMLTextAreaElement>(null);
 
-  // 続けられる会話が無くなったら (AI の切替・ベースフォルダの変更) 新しい会話に、
-  // 新しい会話を始めた・別の会話を続けた直後は次もその会話を続けるのを既定にする (表示した直後は初期値のまま)
+  // AI の切替・ベースフォルダの変更・送信で最後の会話が変わったら既定を選び直す
+  // (新しい会話を始めた・別の会話を続けた直後は次もその会話を続けるのが既定。表示した直後は初期値のまま)
   const modeKey = `${canContinue}:${agent}:${session?.thread ?? ''}`;
   const prevModeKey = useRef(modeKey);
   useEffect(() => {
-    firstComposer = false;
     if (prevModeKey.current === modeKey) return;
     prevModeKey.current = modeKey;
-    setChoice(canContinue ? session!.thread : 'new');
-  }, [modeKey, canContinue, session]);
+    setChoice(defaultChoice());
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [modeKey]);
 
   // 会話のメニューの「この会話を継続」で選んだ会話を選ぶ (AI の切替による既定の選び直しより後に反映する)
   const continueRequest = useAiChat((s) => s.continueRequest);
@@ -772,6 +776,10 @@ function Composer({ box }: { box: AiBox }) {
   const send = async () => {
     if (!canSend) return;
     setSending(true);
+    // 送信の応答より先に WS で最後の会話の更新が届いても継続が既定になるよう、送る前に記録する
+    const sentKey = `${box.id}:${agent}`;
+    const wasSent = sentSinceLoad.has(sentKey);
+    sentSinceLoad.add(sentKey);
     try {
       const turn = await api.aiSend(box.id, {
         agent,
@@ -790,6 +798,7 @@ function Composer({ box }: { box: AiBox }) {
       useAiChat.getState().applyTurn(turn);
       useAiChat.getState().setDraft(box.id, '');
     } catch (e) {
+      if (!wasSent) sentSinceLoad.delete(sentKey);
       toastError(e);
     } finally {
       setSending(false);
