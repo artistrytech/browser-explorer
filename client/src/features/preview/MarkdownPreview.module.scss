@@ -348,6 +348,15 @@
     text-align: left;
   }
 
+  /* セル内の長いパスや URL は区切りが無く折り返せず、表が本文幅を超えて見切れるため、必要なときだけ途中で折り返す */
+  th,
+  td {
+    code,
+    a {
+      overflow-wrap: anywhere;
+    }
+  }
+
   th {
     background: var(--bg-alt);
     font-weight: 600;
