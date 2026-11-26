@@ -151,7 +151,8 @@ aiRouter.get('/boxes/:id/skills', async (req, res) => {
 
 /**
  * 会話の削除。older=true なら指定の会話と、それより古い会話をまとめて削除する。
- * 表示上の記録を消すだけで、CLI 側の会話の記録 (継続したときの文脈) には影響しない
+ * 表示上の記録を消すだけで、CLI 側の会話の記録 (継続したときの文脈) には影響しない。
+ * 会話のメッセージがすべて無くなったら、その会話は続けられなくなる (box は更新後の Box)
  */
 aiRouter.post('/boxes/:id/turns/delete', (req, res) => {
   const box = mustGetBox(req.params.id);
@@ -159,10 +160,12 @@ aiRouter.post('/boxes/:id/turns/delete', (req, res) => {
   const turnId = Number(body.turnId);
   if (!Number.isInteger(turnId) || turnId <= 0) badRequest('turnId is required');
   const older = body.older === true;
-  const deleted = deleteTurns(box.id, turnId, older);
-  if (deleted === null) badRequest('実行中の会話は削除できません。先に停止してください');
-  broadcastEvent('ai:turns-deleted', { boxId: box.id, ids: deleted, older });
-  res.json({ deleted });
+  const r = deleteTurns(box.id, turnId, older);
+  if (r === null) badRequest('実行中の会話は削除できません。先に停止してください');
+  broadcastEvent('ai:turns-deleted', { boxId: box.id, ids: r.ids, older });
+  // 「続ける」対象が変わったことを他のタブにも知らせる
+  if (r.sessionsChanged) broadcastEvent('ai:boxes', { boxId: box.id });
+  res.json({ deleted: r.ids, box: withRunning(mustGetBox(box.id)) });
 });
 
 /**

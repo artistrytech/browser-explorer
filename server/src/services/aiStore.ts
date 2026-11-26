@@ -289,9 +289,15 @@ export function listTurns(
 
 /**
  * 会話を削除する。older=true なら指定のものと、それより古い同じ Box の会話もまとめて削除する。
- * 実行中のものが含まれる場合は削除しない (null を返す)。削除したターンの ID を返す
+ * 実行中のものが含まれる場合は削除しない (null を返す)。削除したターンの ID を返す。
+ * 削除で会話 (thread) のターンが無くなったら、その会話を「続ける」対象 (sessions) からも外し、
+ * 続けられないようにする (sessionsChanged = 外したか)
  */
-export function deleteTurns(boxId: number, turnId: number, older: boolean): number[] | null {
+export function deleteTurns(
+  boxId: number,
+  turnId: number,
+  older: boolean,
+): { ids: number[]; sessionsChanged: boolean } | null {
   const rows = (
     older
       ? db.prepare('SELECT id, status FROM ai_turns WHERE box_id = ? AND id <= ?').all(boxId, turnId)
@@ -299,12 +305,27 @@ export function deleteTurns(boxId: number, turnId: number, older: boolean): numb
   ) as { id: number; status: string }[];
   if (rows.some((r) => r.status === 'running')) return null;
   const ids = rows.map((r) => r.id);
+  let sessionsChanged = false;
   const tx = db.transaction(() => {
     const stmt = db.prepare('DELETE FROM ai_turns WHERE id = ?');
     for (const id of ids) stmt.run(id);
+    const box = getBox(boxId);
+    if (!box) return;
+    const sessions = { ...box.sessions };
+    const remains = db.prepare('SELECT 1 FROM ai_turns WHERE box_id = ? AND thread = ? AND agent = ? LIMIT 1');
+    for (const agent of AI_AGENTS) {
+      const s = sessions[agent];
+      if (s && !remains.get(boxId, s.thread, agent)) {
+        delete sessions[agent];
+        sessionsChanged = true;
+      }
+    }
+    if (sessionsChanged) {
+      db.prepare('UPDATE ai_boxes SET sessions = ? WHERE id = ?').run(JSON.stringify(sessions), boxId);
+    }
   });
   tx();
-  return ids;
+  return { ids, sessionsChanged };
 }
 
 export function getTurn(id: number): AiTurn | null {
@@ -315,7 +336,8 @@ export function getTurn(id: number): AiTurn | null {
 /**
  * 会話 (thread) を続けるときに引き継ぐ CLI のセッション ID。
  * その会話の最新のターンのセッション ID (今のベースフォルダで実行したもの) を使う。
- * ターンを削除していても「続ける」対象 (sessions) の会話なら、そこに記録したセッション ID を使う。
+ * まだターンにセッション ID が無くても「続ける」対象 (sessions) の会話なら、そこに記録したセッション ID を使う
+ * (会話のターンをすべて削除したら sessions からも外すので、削除した会話は続けられない)。
  * 続けられなければ null
  */
 export function threadSessionId(box: AiBox, agent: AiAgent, thread: number): string | null {

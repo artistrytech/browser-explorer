@@ -490,13 +490,16 @@ export async function deleteTurn(turn: AiTurn, older: boolean): Promise<void> {
   const ok = await confirmDialog(
     older ? 'これより古い会話の削除' : 'メッセージの削除',
     `${older ? 'このメッセージと、これより古い会話をすべて' : 'このメッセージ (依頼と AI の出力) を'}削除します。\n` +
-      'AI 側の会話の記録は残るため、「継続」で送ると削除した内容も文脈に含まれます。',
+      'AI 側の会話の記録は残るため、同じ会話の残りのメッセージから「継続」で送ると削除した内容も文脈に含まれます。\n' +
+      '会話のメッセージをすべて削除すると、その会話は継続できなくなります。',
     true,
   );
   if (!ok) return;
   try {
     const r = await api.aiDeleteTurns(turn.boxId, turn.id, older);
     useAiChat.getState().removeTurns(turn.boxId, r.deleted, older);
+    // 会話のメッセージがすべて無くなったら、その会話は「続ける」対象から外れている
+    useAiChat.getState().applyBox(r.box);
   } catch (e) {
     toastError(e);
   }

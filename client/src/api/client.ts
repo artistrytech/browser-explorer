@@ -261,7 +261,7 @@ export const api = {
     ),
   /** 会話の削除 (older = それより古い会話もまとめて削除) */
   aiDeleteTurns: (id: number, turnId: number, older: boolean) =>
-    post<{ deleted: number[] }>(`/api/ai/boxes/${id}/turns/delete`, { turnId, older }),
+    post<{ deleted: number[]; box: AiBox }>(`/api/ai/boxes/${id}/turns/delete`, { turnId, older }),
   aiCreateBox: (name: string, cwd: string) => post<AiBox>('/api/ai/boxes', { name, cwd }),
   aiUpdateBox: (id: number, patch: { name?: string; cwd?: string; prefs?: AiBoxPrefs }) =>
     request<AiBox>(`/api/ai/boxes/${id}`, { method: 'PATCH', body: JSON.stringify(patch) }),
