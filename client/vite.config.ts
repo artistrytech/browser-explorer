@@ -124,7 +124,7 @@ logger.error = (msg, opts) => {
   baseError(msg, opts);
 };
 
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
   plugins: [react(), waitForApiServerPlugin],
   customLogger: logger,
   define: {
@@ -142,9 +142,12 @@ export default defineConfig({
   server: {
     host: '127.0.0.1',
     port: config.clientPort,
+    // `vite --mode nohmr` (npm run serve:nohmr) ではソース変更時にブラウザへ更新を送らない。
+    // ファイル監視は残すので、手動でリロードすれば最新のソースが読み込まれる
+    hmr: mode === 'nohmr' ? false : undefined,
     proxy: {
       '/api': { target: serverOrigin, changeOrigin: false },
       '/ws': { target: serverOrigin, ws: true, changeOrigin: false },
     },
   },
-});
+}));
