@@ -315,11 +315,28 @@ export function ProjectTree({ repoRoot }: { repoRoot: string }) {
     });
   };
 
+  /**
+   * 移動 (from → to は絶対パス) に合わせて展開状態を引き継ぎ、1 件なら移動後の項目を選択して見える位置へ出す。
+   * ドラッグ & ドロップでの移動の後と、移動・名前の変更を「元に戻す」で戻した後に使う
+   */
+  const followMoves = (moves: { from: string; to: string }[]) => {
+    for (const { from, to } of moves) {
+      const f = relOf(from, repoRoot);
+      const t = relOf(to, repoRoot);
+      if (f && t) moveExpanded(f, t);
+    }
+    const movedRel = moves.length === 1 ? relOf(moves[0].to, repoRoot) : null;
+    if (movedRel) {
+      setSelected(movedRel);
+      reveal(movedRel);
+    }
+  };
+
   /** 名前の変更 (F2 / 右クリック)。変更後の項目を選択し、「元に戻す」付きのトーストを出す */
   const renameRow = (entry: FsEntry, rel: string) => {
     void promptDialog('名前の変更', entry.name, { selectStem: entry.type !== 'dir' }).then(async (name) => {
       if (name && name !== entry.name) {
-        const dest = await renameEntry(entry.path, name, { undoable: true });
+        const dest = await renameEntry(entry.path, name, { undoable: true, onUndoMoves: followMoves });
         const destRel = dest ? relOf(dest, repoRoot) : null;
         if (destRel) {
           moveExpanded(rel, destRel);
@@ -493,19 +510,9 @@ export function ProjectTree({ repoRoot }: { repoRoot: string }) {
       return;
     }
     if (!Array.isArray(srcs) || srcs.length === 0 || !canMoveTo(srcs, destRel)) return;
-    void moveEntries(srcs, absOf(destRel), { undoable: true }).then((items) => {
+    void moveEntries(srcs, absOf(destRel), { undoable: true, onUndoMoves: followMoves }).then((items) => {
       if (!items || items.length === 0) return;
-      for (const { src, dest } of items) {
-        const from = relOf(src, repoRoot);
-        const to = relOf(dest, repoRoot);
-        if (from !== null && to !== null) moveExpanded(from, to);
-      }
-      // 移動した項目を選択して見える位置へ (1 件のとき)
-      const movedRel = items.length === 1 ? relOf(items[0].dest, repoRoot) : null;
-      if (movedRel) {
-        setSelected(movedRel);
-        reveal(movedRel);
-      }
+      followMoves(items.map((i) => ({ from: i.src, to: i.dest })));
       rootRef.current?.focus();
     });
   };

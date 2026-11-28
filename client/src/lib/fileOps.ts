@@ -6,7 +6,7 @@ import { useUi, type ExternalTool } from '../stores/ui';
 import { useToast, toastError } from '../stores/toast';
 import { confirmDialog, promptDialog } from '../stores/dialog';
 import { isMarkdownPath, openMarkdownPreview } from '../features/preview/MarkdownPreview';
-import { joinPath, baseName, formatSize, formatDate, parentPath } from './paths';
+import { joinPath, baseName, formatSize, formatDate, parentPath, relativeTo } from './paths';
 import { saveEnteredChild } from './focusMemory';
 import { loadNewFileExts } from './newFileExts';
 import type { FsEntry } from '../types';
@@ -118,14 +118,72 @@ export async function paste(destDir?: string): Promise<void> {
 /** 「元に戻す」付きのトーストの id。直近の 1 操作だけを戻せるよう、新しい操作のトーストを出すときに閉じる */
 let undoToastId: number | null = null;
 
-/** 操作の後に一覧と Git の状態を取り直す (プロジェクトツリーは Git の状態の更新を契機に中身を取り直す) */
-async function refreshAfterChange(): Promise<void> {
-  await useExplorer.getState().refresh();
+/** Windows のドライブパスは大文字小文字を区別しない */
+function foldPath(p: string): string {
+  return /^[A-Za-z]:/.test(p) ? p.toLowerCase() : p;
+}
+
+/** p が from 自身か配下なら、from を to に置き換えたパス。それ以外は null */
+function relocatedPath(p: string, from: string, to: string): string | null {
+  if (foldPath(p) === foldPath(from)) return to;
+  const rel = relativeTo(p, from);
+  return rel === null ? null : joinPath(to, rel);
+}
+
+/**
+ * 一覧で表示中のフォルダを dir に切り替える。タブ (ファイル / エディタ等) は切り替えず、
+ * 履歴にも積まずに URL の path だけ差し替える
+ */
+async function replaceExplorerPath(dir: string): Promise<void> {
+  await useExplorer.getState().navigate(dir, false);
+  const path = useExplorer.getState().path;
+  const params = new URLSearchParams(location.search);
+  if (params.get('path') === path) return;
+  params.set('path', path);
+  history.replaceState({ ...history.state, path }, '', `${location.pathname}?${params}`);
+}
+
+/** 移動・名前の変更・削除で一覧の表示中のフォルダが変わる場合の扱い */
+type ExplorerFollow =
+  /** from → to へ移った (表示中のフォルダが from 自身か配下なら、移動先の同じ位置を表示する) */
+  | { moves: { from: string; to: string }[] }
+  /** 削除した (表示中のフォルダが削除したフォルダ自身か配下なら、削除したフォルダの親を表示する) */
+  | { deleted: string[] };
+
+/** 表示中のフォルダが消える操作の後に、切り替え先のフォルダを返す (切り替え不要なら null) */
+function followTarget(follow: ExplorerFollow | undefined): string | null {
+  if (!follow) return null;
+  const cur = useExplorer.getState().path;
+  if ('moves' in follow) {
+    for (const { from, to } of follow.moves) {
+      const next = relocatedPath(cur, from, to);
+      if (next !== null) return next;
+    }
+    return null;
+  }
+  const gone = follow.deleted.find((d) => relocatedPath(cur, d, d) !== null);
+  return gone ? parentPath(gone) : null;
+}
+
+/**
+ * 操作の後に一覧と Git の状態を取り直す (プロジェクトツリーは Git の状態の更新を契機に中身を取り直す)。
+ * 一覧で表示中のフォルダ (またはその祖先) を移動・名前の変更・削除した場合は、
+ * 消えたパスを取り直してエラーにならないよう、移動先 (削除なら親) のフォルダへ切り替える
+ */
+async function refreshAfterChange(follow?: ExplorerFollow): Promise<void> {
+  const next = followTarget(follow);
+  if (next !== null) await replaceExplorerPath(next);
+  else await useExplorer.getState().refresh();
   void useGit.getState().refreshStatus();
 }
 
-/** 「元に戻す」ボタン付きの成功トーストを出す。ボタンは 1 回だけ効く */
-function showUndoToast(message: string, undo: () => Promise<unknown>): void {
+/** 「元に戻す」ボタン付きの成功トーストを出す。ボタンは 1 回だけ効く。戻せたら onUndone を呼ぶ */
+function showUndoToast(
+  message: string,
+  undo: () => Promise<unknown>,
+  follow?: ExplorerFollow,
+  onUndone?: () => void,
+): void {
   const toast = useToast.getState();
   if (undoToastId !== null) toast.dismiss(undoToastId);
   let used = false;
@@ -138,9 +196,12 @@ function showUndoToast(message: string, undo: () => Promise<unknown>): void {
         used = true;
         if (undoToastId === id) undoToastId = null;
         void undo()
-          .then(() => useToast.getState().show('info', '元に戻しました'))
+          .then(() => {
+            onUndone?.();
+            useToast.getState().show('info', '元に戻しました');
+          })
           .catch(toastError)
-          .finally(() => void refreshAfterChange());
+          .finally(() => void refreshAfterChange(follow));
       },
     },
   });
@@ -155,6 +216,11 @@ function targetLabel(paths: string[]): string {
 export interface UndoableOptions {
   /** 「元に戻す」付きのトーストを出す */
   undoable?: boolean;
+  /**
+   * 移動・名前の変更を「元に戻す」で戻せたときに呼ぶ。moves は戻した移動 (戻す前のパス → 戻した後のパス)。
+   * プロジェクトツリーが展開状態・選択を元のパスへ戻すのに使う
+   */
+  onUndoMoves?: (moves: { from: string; to: string }[]) => void;
 }
 
 /**
@@ -169,10 +235,14 @@ export async function moveEntries(
   try {
     // items が無い (古いサーバ) 場合は「元に戻す」を出さない
     const items = (await api.move(src, destDir)).items ?? [];
-    await refreshAfterChange();
+    await refreshAfterChange({ moves: items.map((i) => ({ from: i.src, to: i.dest })) });
     if (opts?.undoable && items.length > 0) {
-      showUndoToast(`${targetLabel(items.map((i) => i.src))}を「${baseName(destDir) || destDir}」へ移動しました`, () =>
-        api.relocate(items.map((i) => ({ from: i.dest, to: i.src }))),
+      const back = items.map((i) => ({ from: i.dest, to: i.src }));
+      showUndoToast(
+        `${targetLabel(items.map((i) => i.src))}を「${baseName(destDir) || destDir}」へ移動しました`,
+        () => api.relocate(back),
+        { moves: back },
+        opts.onUndoMoves && (() => opts.onUndoMoves?.(back)),
       );
     }
     return items;
@@ -210,7 +280,7 @@ export async function deleteSelection(
     } else {
       useToast.getState().show('success', permanent ? '完全に削除しました' : 'ゴミ箱に移動しました');
     }
-    await refreshAfterChange();
+    await refreshAfterChange({ deleted: selection });
     return true;
   } catch (e) {
     toastError(e);
@@ -295,10 +365,13 @@ export async function createGitignore(dir: string): Promise<void> {
 export async function renameEntry(path: string, newName: string, opts?: UndoableOptions): Promise<string | null> {
   try {
     const { path: dest } = await api.rename(path, newName);
-    await refreshAfterChange();
+    await refreshAfterChange({ moves: [{ from: path, to: dest }] });
     if (opts?.undoable) {
-      showUndoToast(`「${baseName(path)}」の名前を「${newName}」に変更しました`, () =>
-        api.relocate([{ from: dest, to: path }]),
+      showUndoToast(
+        `「${baseName(path)}」の名前を「${newName}」に変更しました`,
+        () => api.relocate([{ from: dest, to: path }]),
+        { moves: [{ from: dest, to: path }] },
+        opts.onUndoMoves && (() => opts.onUndoMoves?.([{ from: dest, to: path }])),
       );
     }
     return dest;
