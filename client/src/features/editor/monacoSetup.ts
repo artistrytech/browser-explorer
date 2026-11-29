@@ -27,6 +27,16 @@ self.MonacoEnvironment = {
   },
 };
 
+// Monaco の TypeScript ワーカーは開いているファイルしか知らず、node_modules や同じプロジェクトの
+// 他のファイル・tsconfig を読めない。そのため型の検査 (意味の検査) は「Cannot find module 'zod'」の
+// ような誤ったエラーばかりになるので切り、構文エラーの検出だけを残す。
+for (const defaults of [
+  monaco.languages.typescript.typescriptDefaults,
+  monaco.languages.typescript.javascriptDefaults,
+]) {
+  defaults.setDiagnosticsOptions({ noSemanticValidation: true, noSyntaxValidation: false });
+}
+
 export { monaco };
 
 /**
