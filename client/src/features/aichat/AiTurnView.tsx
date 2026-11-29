@@ -2,6 +2,7 @@ import { memo, useMemo } from 'react';
 import { Marked } from 'marked';
 import DOMPurify from 'dompurify';
 import { copyText } from '../../lib/clipboard';
+import { openLocalLink, parseLocalLink } from './aiLinks';
 import { useContextMenu } from '../../components/ContextMenu';
 import { useToast, toastError } from '../../stores/toast';
 import type { AiItem, AiTurn } from '../../types';
@@ -21,27 +22,47 @@ function renderMarkdown(text: string): string {
 
 /**
  * 返答中のリンクはアプリのタブを遷移させないよう横取りする。
- * http(s) だけ別ウィンドウで開き、ローカルのパス等は何もしない
+ * http(s) は別ウィンドウで開き、ローカルのパスは作業フォルダ (cwd) を基準に解決してエディタ等で開く。
+ * Markdown へのリンクは Ctrl+クリック (mac は ⌘) / 中クリックで別タブのプレビューに開く
  */
-function onMarkdownClick(e: React.MouseEvent) {
+function onMarkdownClick(e: React.MouseEvent, cwd: string) {
   const a = (e.target as HTMLElement).closest('a');
   if (!a) return;
   e.preventDefault();
   const href = a.getAttribute('href') ?? '';
-  if (/^https?:\/\//i.test(href)) window.open(href, '_blank', 'noopener');
+  if (/^https?:\/\//i.test(href)) {
+    window.open(href, '_blank', 'noopener');
+    return;
+  }
+  const link = parseLocalLink(href, cwd);
+  if (link) void openLocalLink(link, e);
 }
 
-const TextItem = memo(function TextItem({ text }: { text: string }) {
+const TextItem = memo(function TextItem({ text, cwd }: { text: string; cwd: string }) {
   const html = useMemo(() => renderMarkdown(text), [text]);
-  return <div className={cx('ai-md')} onClick={onMarkdownClick} dangerouslySetInnerHTML={{ __html: html }} />;
+  const onLink = (e: React.MouseEvent) => !!(e.target as HTMLElement).closest('a');
+  return (
+    <div
+      className={cx('ai-md')}
+      onClick={(e) => onMarkdownClick(e, cwd)}
+      // 中クリック (別タブで開く) は click ではなく auxclick。リンク上だけ既定動作 (自動スクロール・ブラウザの新規タブ) を止める
+      onMouseDown={(e) => {
+        if (e.button === 1 && onLink(e)) e.preventDefault();
+      }}
+      onAuxClick={(e) => {
+        if (e.button === 1 && onLink(e)) onMarkdownClick(e, cwd);
+      }}
+      dangerouslySetInnerHTML={{ __html: html }}
+    />
+  );
 });
 
 const STATUS_ICON = { running: '⏳', done: '✓', error: '✗' } as const;
 
-function ItemView({ item }: { item: AiItem }) {
+function ItemView({ item, cwd }: { item: AiItem; cwd: string }) {
   switch (item.kind) {
     case 'text':
-      return <TextItem text={item.text} />;
+      return <TextItem text={item.text} cwd={cwd} />;
     case 'reasoning':
       return (
         <details className={cx('ai-reasoning')}>
@@ -188,7 +209,7 @@ export const AiTurnView = memo(function AiTurnView({
         {!collapsed && (
           <div className={cx('ai-body')}>
             {turn.items.map((item) => (
-              <ItemView key={item.key} item={item} />
+              <ItemView key={item.key} item={item} cwd={turn.cwd} />
             ))}
             {turn.status === 'running' && turn.items.length === 0 && (
               <div className={cx('ai-dim')}>応答を待っています…</div>

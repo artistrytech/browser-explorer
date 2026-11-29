@@ -352,7 +352,25 @@ function claudeEvent(r: Running, ev: Record<string, unknown>): void {
 /** 引数に渡す値は CLI の引数として安全な文字だけ (.cmd 経由でシェルを通す場合もあるため) */
 const SAFE_ARG = /^[\w.\-:/@=\[\]]+$/;
 
-function buildArgs(turn: AiTurn, resumeId: string | null): string[] {
+/**
+ * AI チャットで CLI の既定の指示に足す指示 (Claude は --append-system-prompt、Codex は developer_instructions)。
+ * 返答中のファイルへのリンクを Box のベースフォルダ (= 作業フォルダ) からの相対パスで書かせる。
+ * 引数で渡すので " と % は入れない (.cmd 経由のとき cmd.exe に解釈される)。
+ * Codex の -c の値は TOML として読めなければそのまま文字列になるので、TOML として読める形 (引用符で始まる等) にしない。
+ */
+const CHAT_INSTRUCTIONS = [
+  '返答の Markdown でファイルへのリンクを書くときは、リンク先を作業フォルダ (カレントディレクトリ) からの相対パスで書くこと。',
+  '絶対パスや file:// は使わず、区切りは / にする。行を示すときはリンク先の末尾に #L42 や #L42-L51 を付ける。',
+  '例: [src/app.ts](src/app.ts) / [src/app.ts:42](src/app.ts#L42)。',
+  '作業フォルダの外にあるファイルだけは絶対パスで書いてよい。',
+].join(' ');
+
+/** shell: true (cmd.exe 経由) で起動するとき、空白を含む引数を 1 つの引数として渡す */
+function quoteForShell(arg: string, shell: boolean): string {
+  return shell && /\s/.test(arg) ? `"${arg}"` : arg;
+}
+
+function buildArgs(turn: AiTurn, resumeId: string | null, shell: boolean): string[] {
   for (const v of [turn.model, turn.effort, turn.permission, resumeId ?? '']) {
     if (v && !SAFE_ARG.test(v)) throw Object.assign(new Error(`不正な値です: ${v}`), { status: 400 });
   }
@@ -360,6 +378,7 @@ function buildArgs(turn: AiTurn, resumeId: string | null): string[] {
     const args = ['exec', ...(resumeId ? ['resume'] : []), '--json', '--skip-git-repo-check'];
     // サンドボックスは resume にはオプションが無いので設定値 (-c) で渡す
     args.push('-c', `sandbox_mode=${turn.permission}`);
+    args.push('-c', quoteForShell(`developer_instructions=${CHAT_INSTRUCTIONS}`, shell));
     if (turn.model) args.push('-m', turn.model);
     if (turn.effort) args.push('-c', `model_reasoning_effort=${turn.effort}`);
     if (resumeId) args.push(resumeId);
@@ -367,6 +386,8 @@ function buildArgs(turn: AiTurn, resumeId: string | null): string[] {
     return args;
   }
   const args = ['-p', '--output-format', 'stream-json', '--verbose', '--permission-mode', turn.permission];
+  // システムプロンプトは会話に保存されないので、続けるときも毎回渡す
+  args.push('--append-system-prompt', quoteForShell(CHAT_INSTRUCTIONS, shell));
   if (turn.model) args.push('--model', turn.model);
   if (turn.effort) args.push('--effort', turn.effort);
   if (resumeId) args.push('--resume', resumeId);
@@ -404,7 +425,7 @@ export async function runTurn(turn: AiTurn, resumeId: string | null): Promise<vo
   }
   let args: string[];
   try {
-    args = buildArgs(turn, resumeId);
+    args = buildArgs(turn, resumeId, needsShell(info.path));
   } catch (e) {
     fail(e instanceof Error ? e.message : String(e));
     return;
