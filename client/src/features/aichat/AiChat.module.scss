@@ -766,6 +766,42 @@
     border-collapse: collapse;
   }
 
+  /* コードブロック (右上のコピーボタンは、マウスを乗せたときか、キーボード操作でフォーカスしたときに出す) */
+  .ai-code {
+    position: relative;
+    margin: 6px 0;
+
+    > pre {
+      margin: 0;
+    }
+
+    &:hover > .ai-code-copy,
+    > .ai-code-copy:focus-visible {
+      opacity: 1;
+    }
+  }
+
+  .ai-code-copy {
+    position: absolute;
+    top: 4px;
+    right: 4px;
+    z-index: 1;
+    padding: 1px 6px;
+    font-size: 11px;
+    line-height: 1.5;
+    color: var(--text-dim);
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 3px;
+    cursor: pointer;
+    opacity: 0;
+    transition: opacity 0.1s;
+
+    &:hover {
+      color: var(--text);
+    }
+  }
+
   th,
   td {
     border: 1px solid var(--border);

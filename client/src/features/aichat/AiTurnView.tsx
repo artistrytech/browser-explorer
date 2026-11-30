@@ -13,11 +13,45 @@ import { createCssModuleClassNames } from '../../lib/cssModule';
 
 const cx = createCssModuleClassNames(styles);
 
-const md = new Marked({ gfm: true, breaks: true });
+function escapeHtml(text: string): string {
+  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+const md = new Marked({
+  gfm: true,
+  breaks: true,
+  renderer: {
+    // コードブロックはブロック単位でコピーできるよう、マウスを乗せると出るコピーボタンを添える。
+    // ボタンのクリックは onMarkdownClick で受ける (data-copy-code で見分ける)
+    code({ text, lang, escaped }) {
+      const name = (lang ?? '').trim().split(/\s+/)[0];
+      const body = text.replace(/\n$/, '');
+      const cls = name ? ` class="language-${escapeHtml(name)}"` : '';
+      return (
+        `<div class="${cx('ai-code')}">` +
+        `<button type="button" class="${cx('ai-code-copy')}" data-copy-code="" title="このブロックをコピー" aria-label="このブロックをコピー">⧉</button>` +
+        `<pre><code${cls}>${escaped ? body : escapeHtml(body)}</code></pre>` +
+        `</div>\n`
+      );
+    },
+  },
+});
 
 /** AI の返答 (Markdown) を HTML にする。サニタイズ済み */
 function renderMarkdown(text: string): string {
   return DOMPurify.sanitize(md.parse(text, { async: false }), { USE_PROFILES: { html: true } });
+}
+
+/** コピーボタンと同じブロックのコードをコピーする (textContent はエスケープが戻った元の文字列) */
+async function copyCodeBlock(btn: Element) {
+  const code = btn.parentElement?.querySelector('pre > code');
+  if (!code) return;
+  try {
+    await copyText(code.textContent ?? '');
+    useToast.getState().show('success', 'コードブロックをコピーしました');
+  } catch (err) {
+    toastError(err);
+  }
 }
 
 /**
@@ -26,6 +60,11 @@ function renderMarkdown(text: string): string {
  * Markdown へのリンクは Ctrl+クリック (mac は ⌘) / 中クリックで別タブのプレビューに開く
  */
 function onMarkdownClick(e: React.MouseEvent, cwd: string) {
+  const copyBtn = (e.target as HTMLElement).closest('[data-copy-code]');
+  if (copyBtn) {
+    if (e.type === 'click') void copyCodeBlock(copyBtn);
+    return;
+  }
   const a = (e.target as HTMLElement).closest('a');
   if (!a) return;
   e.preventDefault();
