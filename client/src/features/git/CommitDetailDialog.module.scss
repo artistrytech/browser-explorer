@@ -73,6 +73,12 @@
   color: #fff;
 }
 
+.btn.danger {
+  background: var(--danger);
+  border-color: var(--danger);
+  color: #fff;
+}
+
 /* 差分を広く見せたいので画面のほぼ全体を使う */
 .commit-detail-dialog {
   display: flex;

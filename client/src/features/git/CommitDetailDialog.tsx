@@ -54,6 +54,12 @@ export interface CommitDetailOptions {
   actionLabel?: string;
   /** 主ボタンの横に出すチェックボックス (主ボタンがあるときのみ)。状態は結果の checked で返す */
   actionCheck?: { label: string; checked: boolean };
+  /**
+   * 主ボタンの左に出す追加の操作 (Stash の削除など)。
+   * 押すと詳細を開いたまま run を実行し、true が返ったら詳細を閉じる (Promise は null で解決する)。
+   * false (確認ダイアログでのキャンセルや失敗) なら詳細を開いたままにする
+   */
+  extraAction?: { label: string; title?: string; danger?: boolean; run: () => Promise<boolean> };
 }
 
 /** 主ボタンで閉じたときの結果 (閉じるだけなら null) */
@@ -124,11 +130,32 @@ export function CommitDetailDialog() {
   /** ツリー表示で折り畳んだフォルダ (開いている間だけ) */
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
   const listRef = useRef<HTMLDivElement>(null);
+  /** 追加の操作 (extraAction) の実行中。その間は閉じる・主ボタンを止める */
+  const [extraBusy, setExtraBusy] = useState(false);
 
   /** action = 主ボタンで閉じたか (false なら「閉じる」扱いで null を返す) */
   const finish = (action: boolean) => {
+    if (extraBusy) return;
     resolve?.(action ? { checked } : null);
     close();
+  };
+
+  const runExtraAction = async () => {
+    const extra = options.extraAction;
+    if (!extra || extraBusy) return;
+    setExtraBusy(true);
+    let done = false;
+    try {
+      done = await extra.run();
+    } catch (e) {
+      toastError(e);
+    } finally {
+      setExtraBusy(false);
+    }
+    if (done) {
+      resolve?.(null);
+      close();
+    }
   };
 
   useEffect(() => {
@@ -377,11 +404,21 @@ export function CommitDetailDialog() {
               <span>{options.actionCheck.label}</span>
             </label>
           )}
-          <button className={cx("btn")} onClick={() => finish(false)}>
+          <button className={cx("btn")} disabled={extraBusy} onClick={() => finish(false)}>
             閉じる
           </button>
+          {options.extraAction && (
+            <button
+              className={cx(`btn${options.extraAction.danger ? ' danger' : ''}`)}
+              disabled={extraBusy}
+              title={options.extraAction.title}
+              onClick={() => void runExtraAction()}
+            >
+              {options.extraAction.label}
+            </button>
+          )}
           {options.actionLabel && (
-            <button className={cx("btn primary")} onClick={() => finish(true)}>
+            <button className={cx("btn primary")} disabled={extraBusy} onClick={() => finish(true)}>
               {options.actionLabel}
             </button>
           )}

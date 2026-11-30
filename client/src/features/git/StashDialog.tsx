@@ -1,8 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { create } from 'zustand';
 import { api } from '../../api/client';
 import { useGit } from '../../stores/git';
-import { toastError } from '../../stores/toast';
+import { useToast, toastError } from '../../stores/toast';
+import { confirmDialog } from '../../stores/dialog';
 import { usePendingStash } from '../../stores/conflict';
 import { runGitCommands } from './GitCommandDialog';
 import { openCommitDetail } from './CommitDetailDialog';
@@ -15,7 +16,8 @@ const cx = createCssModuleClassNames(styles);
 /**
  * Stash ダイアログ (「退避」「復元」の 2 タブ):
  * - 退避: 現在の変更の退避 (git stash push、メッセージ任意)
- * - 復元: 退避一覧から選択して復元 (復元成功後に削除するかを選択: pop / apply)
+ * - 復元: 退避一覧から選択して復元 (復元成功後に削除するかを選択: pop / apply)。
+ *   復元せずに一覧から削除 (git stash drop) することもできる
  */
 
 type StashTab = 'push' | 'restore';
@@ -36,6 +38,25 @@ interface StashEntry {
 /** "WIP on main: 1234abc 件名" / "On main: メモ" から元ブランチ名を取り出す */
 function stashBranch(message: string): string | null {
   return message.match(/^(?:WIP on|On) ([^:]+):/)?.[1] ?? null;
+}
+
+/** 退避の一覧 (新しい順) */
+async function fetchStashList(repo: string): Promise<StashEntry[]> {
+  const r = await api.gitExec(repo, ['stash', 'list', '--format=%gd%x1f%ci%x1f%H%x1f%gs']);
+  return r.output
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .map((l) => {
+      const [ref, date, hash, msg] = l.split('\x1f');
+      return {
+        ref: ref ?? '',
+        date: (date ?? '').slice(0, 16),
+        hash: hash ?? '',
+        message: msg ?? '',
+      };
+    })
+    .filter((e) => e.ref.startsWith('stash@'));
 }
 
 interface StashDialogStore {
@@ -64,6 +85,7 @@ export function StashDialog() {
   const [dropAfter, setDropAfter] = useState(true);
   const [message, setMessage] = useState('');
   const [loading, setLoading] = useState(false);
+  const [dropping, setDropping] = useState(false);
 
   const hasChanges = (status?.files.length ?? 0) > 0;
 
@@ -73,35 +95,26 @@ export function StashDialog() {
     setTab((useGit.getState().status?.files.length ?? 0) > 0 ? 'push' : 'restore');
   }, [open]);
 
-  // 開くたびに一覧を取得 (実行結果ダイアログとは別に、静かに取得する)
+  /**
+   * 実行結果ダイアログを表示せずに一覧を取得する。
+   * selectIndex を渡すと、その位置 (範囲外なら末尾) の行を選ぶ。省略時は先頭
+   */
+  const loadList = useCallback(async (repo: string, selectIndex = 0): Promise<void> => {
+    const rows = await fetchStashList(repo);
+    setList(rows);
+    setSelected(rows[Math.min(selectIndex, rows.length - 1)]?.ref ?? null);
+  }, []);
+
+  // 開くたびに一覧を取得
   useEffect(() => {
     if (!open || !repoRoot) return;
     setMessage('');
     setDropAfter(true);
     setLoading(true);
-    api
-      .gitExec(repoRoot, ['stash', 'list', '--format=%gd%x1f%ci%x1f%H%x1f%gs'])
-      .then((r) => {
-        const rows = r.output
-          .split('\n')
-          .map((l) => l.trim())
-          .filter(Boolean)
-          .map((l) => {
-            const [ref, date, hash, msg] = l.split('\x1f');
-            return {
-              ref: ref ?? '',
-              date: (date ?? '').slice(0, 16),
-              hash: hash ?? '',
-              message: msg ?? '',
-            };
-          })
-          .filter((e) => e.ref.startsWith('stash@'));
-        setList(rows);
-        setSelected(rows[0]?.ref ?? null);
-      })
+    loadList(repoRoot)
       .catch(toastError)
       .finally(() => setLoading(false));
-  }, [open, repoRoot]);
+  }, [open, repoRoot, loadList]);
 
   const doStash = () => {
     if (!repoRoot || !hasChanges) return;
@@ -138,8 +151,53 @@ export function StashDialog() {
     });
   };
 
+  /**
+   * 退避を復元せずに一覧から削除する (git stash drop)。
+   * ダイアログは閉じずに一覧を取り直し、続けて削除できるようにする。
+   * ref は別のタブなどで stash を操作すると変わる可能性があるため、ハッシュで現在の ref を特定してから削除する。
+   * 対象を削除した場合、または既に存在しない場合は true、それ以外 (キャンセルや削除の失敗) は false を返す。
+   * 削除後の一覧の再取得に失敗しても、削除はできているので true を返す
+   */
+  const doDrop = async (ref: string | null = selected): Promise<boolean> => {
+    const entry = list.find((s) => s.ref === ref);
+    if (!entry || !repoRoot || dropping) return false;
+    const ok = await confirmDialog(
+      'Stash の削除',
+      `${entry.ref}: ${entry.message}\n\n` +
+        'この退避を復元せずに一覧から削除します。削除後は、この一覧から変更を復元できなくなります。よろしいですか?',
+      true,
+    );
+    if (!ok) return false;
+    const index = list.indexOf(entry);
+    let removed = false;
+    setDropping(true);
+    try {
+      const current = (await fetchStashList(repoRoot)).find((s) => s.hash === entry.hash);
+      if (!current) {
+        useToast.getState().show('info', '対象の退避は既に削除されています');
+      } else {
+        const r = await api.gitExec(repoRoot, ['stash', 'drop', current.ref]);
+        if (!r.ok) throw new Error(r.output || 'git stash drop に失敗しました');
+        useToast.getState().show('success', `${current.ref} を削除しました`);
+        // 競合で中断した pop の控えが同じ退避なら、もう削除できないので破棄する
+        const pending = usePendingStash.getState().pending;
+        if (pending?.repo === repoRoot && pending.hash === entry.hash) {
+          usePendingStash.getState().setPendingStash(null);
+        }
+      }
+      removed = true;
+      // 削除した行の位置 (最後の行なら 1 つ上) を選び直す
+      await loadList(repoRoot, index);
+    } catch (e) {
+      toastError(e);
+    } finally {
+      setDropping(false);
+    }
+    return removed;
+  };
+
   // Enter = 表示中タブの実行ボタン
-  const canRun = tab === 'push' ? hasChanges : !!selected && !loading;
+  const canRun = tab === 'push' ? hasChanges : !!selected && !loading && !dropping;
   const dialogRef = useDialogKeys({
     enabled: open,
     onEnter: canRun ? (tab === 'push' ? doStash : () => doRestore()) : null,
@@ -148,7 +206,10 @@ export function StashDialog() {
 
   if (!open || !repoRoot) return null;
 
-  /** 行のダブルクリック: 詳細ダイアログを開き、そこで復元されたらこのダイアログも閉じる */
+  /**
+   * 行のダブルクリック: 詳細ダイアログを開き、そこで復元を選択すると、このダイアログも閉じて復元を実行する。
+   * 詳細ダイアログで削除したときは詳細だけを閉じ、このダイアログの一覧を更新する
+   */
   const showDetail = (s: StashEntry) => {
     setSelected(s.ref);
     void openCommitDetail(repoRoot, s.ref, {
@@ -161,6 +222,12 @@ export function StashDialog() {
       actionLabel: '復元',
       // 削除するかは詳細ダイアログ内で決めてもらう (初期値は一覧側のチェック状態)
       actionCheck: { label: '復元に成功したら一覧から削除する (pop)', checked: dropAfter },
+      extraAction: {
+        label: '削除',
+        title: 'この退避を復元せずに一覧から削除する (git stash drop)',
+        danger: true,
+        run: () => doDrop(s.ref),
+      },
     }).then((r) => {
       if (r) doRestore(s.ref, r.checked);
     });
@@ -212,11 +279,16 @@ export function StashDialog() {
                   <button
                     key={s.ref}
                     className={cx(`stash-row${selected === s.ref ? ' active' : ''}`)}
-                    title="クリックで選択、ダブルクリックで詳細を表示"
+                    title="クリックで選択、ダブルクリックで詳細を表示、Delete で削除"
                     onClick={() => setSelected(s.ref)}
                     onDoubleClick={() => showDetail(s)}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter') doRestore(s.ref);
+                      else if (e.key === 'Delete') {
+                        e.preventDefault();
+                        setSelected(s.ref);
+                        void doDrop(s.ref);
+                      }
                     }}
                   >
                     <span className={cx("stash-ref")}>{s.ref}</span>
@@ -247,9 +319,19 @@ export function StashDialog() {
               退避
             </button>
           ) : (
-            <button className={cx("btn primary")} disabled={!canRun} onClick={() => doRestore()}>
-              復元
-            </button>
+            <>
+              <button
+                className={cx("btn danger")}
+                disabled={!canRun}
+                title="選択した退避を復元せずに一覧から削除する (git stash drop)"
+                onClick={() => void doDrop()}
+              >
+                削除
+              </button>
+              <button className={cx("btn primary")} disabled={!canRun} onClick={() => doRestore()}>
+                復元
+              </button>
+            </>
           )}
         </div>
       </div>
