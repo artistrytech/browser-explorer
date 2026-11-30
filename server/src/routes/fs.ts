@@ -14,6 +14,7 @@ import {
 import { decodeBuffer, encodeContent, isProbablyBinary, Eol } from '../services/encoding.js';
 import { listNewFileExts, addNewFileExt } from '../services/stateStore.js';
 import { restoreFromTrash } from '../services/trashRestore.js';
+import { broadcastEvent } from '../ws/watcher.js';
 
 const MAX_READ_SIZE = 20 * 1024 * 1024; // 20MB
 
@@ -140,6 +141,9 @@ fsRouter.post('/write', async (req, res) => {
   const buf = encodeContent(content ?? '', encoding ?? 'UTF-8', eol, bom);
   await fs.writeFile(p, buf);
   const st = await fs.stat(p);
+  // 保存したファイルは表示中フォルダの監視 (直下だけ) に掛からないことが多いので、
+  // 全タブへ知らせてコミットタブの変更一覧・差分を更新させる
+  broadcastEvent('fs:written', { path: norm(p) });
   res.json({ ok: true, size: st.size, mtime: st.mtimeMs });
 });
 

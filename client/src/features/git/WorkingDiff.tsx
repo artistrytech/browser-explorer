@@ -1,8 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api } from '../../api/client';
 import { toastError } from '../../stores/toast';
 import { choiceDialog, confirmDialog } from '../../stores/dialog';
 import { useExplorer } from '../../stores/explorer';
+import { useGit } from '../../stores/git';
 import {
   parseFileDiff,
   buildHunkPatch,
@@ -66,28 +67,57 @@ function FileDiffBlock({ repo, file, onApplied }: { repo: string; file: FocusFil
   /** Shift 範囲選択の起点 `${hunkIndex}:${lineIndex}` */
   const [anchorLine, setAnchorLine] = useState<string | null>(null);
   const [sources, setSources] = useState<DiffSources | null>(null);
+  /** 色付け用のファイル全体を取り直す合図 (差分の再取得で内容が変わったときに進める) */
+  const [sourcesSeq, setSourcesSeq] = useState(0);
   const highlight = useDiffHighlight(parsed, file.path, sources);
+  /** 表示中の差分の元テキスト (再取得で変わっていなければ表示・選択をそのままにする) */
+  const rawDiff = useRef<string | null>(null);
+  /** 差分の取得の世代番号 (追い越された古い応答を捨てる) */
+  const loadSeq = useRef(0);
+  const status = useGit((s) => s.status);
 
   const reverse = file.side === 'staged'; // ステージ済み → 解除 (--reverse)
   const actionLabel = reverse ? '解除' : 'ステージ';
   const sideLabel = file.untracked ? '未追跡' : file.side === 'staged' ? 'ステージ済み' : '変更';
   const partialAvailable = !file.untracked; // 未追跡は Hunk/行の部分操作不可 (全体を＋でステージ)
 
-  const load = () => {
-    setLoading(true);
+  /** quiet: Git ステータスの更新に伴う再取得 (読み込み中表示・エラー通知をせず、変わったときだけ差し替える) */
+  const load = (quiet = false) => {
+    const seq = ++loadSeq.current;
+    if (!quiet) setLoading(true);
     api
       .gitDiff(repo, file.path, file.side === 'staged', file.untracked, file.oldPath)
       .then((r) => {
+        if (seq !== loadSeq.current) return;
+        if (quiet && r.diff === rawDiff.current) return;
+        rawDiff.current = r.diff;
         setParsed(parseFileDiff(r.diff));
         setSelLines(new Set());
         setAnchorLine(null);
+        if (quiet) setSourcesSeq((n) => n + 1);
       })
-      .catch(toastError)
-      .finally(() => setLoading(false));
+      .catch((e) => {
+        if (!quiet && seq === loadSeq.current) toastError(e);
+      })
+      .finally(() => {
+        if (seq === loadSeq.current) setLoading(false);
+      });
   };
 
   // ファイルが変わったら読み込み。onApplied による status 変化とは独立に自前で再取得する
-  useEffect(load, [repo, file.path, file.side, file.untracked, file.oldPath]);
+  useEffect(() => load(), [repo, file.path, file.side, file.untracked, file.oldPath]);
+
+  // Git ステータスが更新されたら (エディタでの保存・外部での編集など) 差分も取り直す。
+  // 変更一覧の行が変わらない (既に変更ありのファイルをさらに編集した) 場合も、表示中の差分を最新にするため
+  const firstStatus = useRef(true);
+  useEffect(() => {
+    if (firstStatus.current) {
+      firstStatus.current = false;
+      return;
+    }
+    load(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [status]);
 
   /**
    * 色付けの状態を正しく取るためのファイル全体。
@@ -111,7 +141,7 @@ function FileDiffBlock({ repo, file, onApplied }: { repo: string; file: FocusFil
     return () => {
       stale = true;
     };
-  }, [repo, file.path, file.side, file.untracked, file.oldPath, reverse]);
+  }, [repo, file.path, file.side, file.untracked, file.oldPath, reverse, sourcesSeq]);
 
   /** 部分ステージ/解除・破棄のパッチに使うヘッダ (名前変更は内容の変更だけにする) */
   const patchHeader = parsed ? contentOnlyHeader(parsed.header) : [];

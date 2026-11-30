@@ -232,6 +232,7 @@ export default function App() {
 
   // WS: .git の変化 (AI・ターミナルによる git add / commit / checkout 等) → Git ステータス・リベース状態を更新
   // AI のターン進行 (ツール実行ごとに届く) → サブフォルダ内の編集も含めて Git ステータスを更新
+  // エディタでの保存 (fs:written) → 保存したファイルがこのリポジトリ配下なら Git ステータスを更新
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const schedule = (delay: number) => {
@@ -248,10 +249,20 @@ export default function App() {
       if (root && root === useGit.getState().repoRoot) schedule(100);
     });
     const offAi = onWsEvent('ai:turn', () => schedule(500));
+    // エディタでの保存 (他のタブやサブフォルダ内のファイルも含む) → このリポジトリ配下のファイルなら Git ステータスを更新
+    const offWrite = onWsEvent('fs:written', (data) => {
+      const { path: written } = (data ?? {}) as { path?: string };
+      const repo = useGit.getState().repoRoot;
+      if (!written || !repo) return;
+      const w = written.toLowerCase();
+      const r = repo.toLowerCase();
+      if (w === r || w.startsWith(`${r}/`)) schedule(100);
+    });
     return () => {
       clearTimeout(timer);
       offGit();
       offAi();
+      offWrite();
     };
   }, []);
 
