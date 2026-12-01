@@ -107,6 +107,8 @@ export interface GitBranch {
    * git がこのワークツリーからの切替・削除・refspec 付き fetch を拒否するため、それらの対象から外す
    */
   worktree?: string;
+  /** worktree がメインのワークツリーのとき true (git worktree remove で削除できない) */
+  worktreeMain?: boolean;
 }
 
 /** リモート (git remote)。push 用 URL を別に設定していなければ pushUrl は fetchUrl と同じ */

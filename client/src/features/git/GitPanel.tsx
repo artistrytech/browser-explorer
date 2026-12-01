@@ -687,6 +687,30 @@ export function GitPanel({ tab }: { tab: GitTab }) {
     openLocation(b.worktree, { keepView: true, newTab });
   };
 
+  /**
+   * ブランチをチェックアウトしている他のワークツリーを削除する (git worktree remove)。
+   * 既定では未コミットの変更や未追跡ファイルがあると git が拒否するので、
+   * ダイアログの「強制削除」で --force を付けられるようにする。ブランチ自体は残る
+   */
+  const removeBranchWorktree = (b: GitBranch) => {
+    const worktree = b.worktree;
+    if (!worktree || b.worktreeMain) return;
+    void confirmDialogWithOption(
+      'ワークツリー削除',
+      `${b.name} をチェックアウトしているワークツリーを削除しますか?\n${worktree}\n\n` +
+        'フォルダごと削除します。ブランチは残ります。',
+      '強制削除 (--force): 未コミットの変更や未追跡ファイルがあっても削除する',
+      { danger: true },
+    ).then(({ ok, checked }) => {
+      if (!ok) return;
+      void runGitCommands(
+        repoRoot,
+        [['worktree', 'remove', ...(checked ? ['--force'] : []), worktree]],
+        'ワークツリー削除',
+      );
+    });
+  };
+
   /** ローカルブランチへの切替。作業ツリーに影響する操作なので確認を挟む */
   const checkoutBranch = (b: GitBranch) => {
     if (b.current || isRemoteBranch(b)) return;
@@ -813,6 +837,17 @@ export function GitPanel({ tab }: { tab: GitTab }) {
             danger: true,
             action: () => deleteBranch(b),
           },
+          ...(b.worktree
+            ? [
+                {
+                  // メインのワークツリーは git が削除を拒否する
+                  label: b.worktreeMain ? 'ワークツリーを削除 (メインのため不可)' : 'ワークツリーを削除…',
+                  disabled: !!b.worktreeMain,
+                  danger: true,
+                  action: () => removeBranchWorktree(b),
+                },
+              ]
+            : []),
         ];
     openMenu(e.clientX, e.clientY, items);
   };

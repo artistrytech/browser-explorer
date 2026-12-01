@@ -838,6 +838,17 @@ gitRouter.get('/branches', async (req, res) => {
       if (Number.isFinite(ahead) && Number.isFinite(behind)) counts.set(branch.name, { ahead, behind });
     }),
   );
+  // メインのワークツリー (一覧の先頭) は git worktree remove で消せないので、クライアントで削除を無効にする
+  const mainWorktree =
+    worktreeByBranch.size > 0
+      ? await g
+          .raw(['worktree', 'list', '--porcelain'])
+          .then((out) => {
+            const m = out.match(/^worktree (.+)$/m);
+            return m ? norm(m[1].trim()) : null;
+          })
+          .catch(() => null)
+      : null;
   res.json({
     current: b.current,
     defaultBranch,
@@ -850,6 +861,7 @@ gitRouter.get('/branches', async (req, res) => {
         ...upstreamByBranch.get(branch.name),
         ...(merged.has(branch.name) ? { merged: true } : {}),
         ...(worktree ? { worktree } : {}),
+        ...(worktree && worktree === mainWorktree ? { worktreeMain: true } : {}),
       };
     }),
   });
@@ -1228,7 +1240,11 @@ function authHint(output: string): string | null {
 const EXEC_ALLOWED = new Set([
   'push', 'pull', 'fetch', 'merge', 'commit', 'checkout', 'switch', 'branch',
   'tag', 'stash', 'cherry-pick', 'reset', 'rebase', 'revert', 'restore', 'clean', 'add',
+  'worktree',
 ]);
+
+/** worktree はサブコマンドを絞る (作成や移動はこのツールの機能に無いため、削除だけ許可する) */
+const EXEC_ALLOWED_WORKTREE = new Set(['remove']);
 
 /** サインインして再試行するときの待ち時間 (ブラウザでの認証やトークンの入力を待つ) */
 const SIGN_IN_TIMEOUT_MS = 300_000;
@@ -1266,6 +1282,9 @@ gitRouter.post('/exec', (req, res) => {
     badRequest('args (string[]) is required');
   }
   if (!EXEC_ALLOWED.has(args[0])) badRequest(`git ${String(args[0])} は許可されていません`);
+  if (args[0] === 'worktree' && !EXEC_ALLOWED_WORKTREE.has(args[1] ?? '')) {
+    badRequest(`git worktree${args[1] ? ` ${args[1]}` : ''} は許可されていません`);
+  }
 
   const signIn = interactive === true;
   const command = `git ${args.join(' ')}`;
