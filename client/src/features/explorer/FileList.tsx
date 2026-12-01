@@ -53,6 +53,7 @@ export function FileList() {
   } = useExplorer();
   const { settings, update } = useSettings();
   const repoRoot = useGit((s) => s.repoRoot);
+  const gitStatus = useGit((s) => s.status);
   const containerRef = useRef<HTMLDivElement>(null);
   const [renameValue, setRenameValue] = useState('');
   const [dropTarget, setDropTarget] = useState<string | null>(null);
@@ -64,7 +65,8 @@ export function FileList() {
     return abs.startsWith(`${repoRoot}/`) ? abs.slice(repoRoot.length + 1) : null;
   };
 
-  // 表示中フォルダ直下の「無視 (.gitignore) / Git 管理外」判定 (abs path → code)
+  // 表示中フォルダ直下の「無視 (.gitignore) / Git 管理外」判定 (abs path → code)。
+  // Git の状態が更新されたときも取り直す (コミットで新規ファイルが管理下になる、.gitignore の変更など)
   const [dirOverlay, setDirOverlay] = useState<Record<string, OverlayCode>>({});
   useEffect(() => {
     const relDir = repoRoot ? relOf(path) : null;
@@ -88,7 +90,7 @@ export function FileList() {
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [entries, repoRoot, path]);
+  }, [entries, repoRoot, path, gitStatus]);
 
   const displayed = useMemo(
     () => sortEntries(entries, settings.sortKey, settings.sortAsc, settings.showHidden),

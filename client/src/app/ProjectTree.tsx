@@ -198,11 +198,14 @@ export function ProjectTree({ repoRoot }: { repoRoot: string }) {
   }, [repoRoot, expanded]);
 
   // Git の状態が更新されたとき (フォーカス復帰・ファイル変更・Git 操作の後) に中身も取り直す。
-  // ファイル変更の監視は表示中フォルダの直下だけなので、ツリー側はこの契機で追従する
+  // ファイル変更の監視は表示中フォルダの直下だけなので、ツリー側はこの契機で追従する。
+  // 無視 / 管理外の判定も取り直す (コミットで新規ファイルが管理下になる、.gitignore の変更など、
+  // フォルダの中身の名前が変わらなくても判定は変わるため)
   const statusSeen = useRef(status);
   useEffect(() => {
     if (statusSeen.current === status) return;
     statusSeen.current = status;
+    statusKey.current = {};
     reloadAll();
   }, [status, reloadAll]);
 
