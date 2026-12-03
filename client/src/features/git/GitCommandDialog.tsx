@@ -126,6 +126,8 @@ async function runSteps(
 
 /** 実行後の後始末: 状態を最新化してからダイアログを完了させる */
 async function finishRun(repo: string, retry: string[][], continueOnError: boolean): Promise<void> {
+  // ブランチ一覧は status の取得と並列に取り直す (status の完了を待ってからだと表示の更新が遅れる)
+  useGit.getState().notifyRefsChanged();
   // stash の復元や cherry-pick はここで競合により失敗し得るので、
   // 残った競合の件数を拾ってダイアログに解消ツールへの導線を出す
   await useGit.getState().refreshStatus();

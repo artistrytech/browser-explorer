@@ -102,7 +102,9 @@ type ProgressState = 'merge' | 'rebase' | 'cherry-pick' | null;
 
 /** マージ/リベース/cherry-pick の進行状態と競合ファイルを返す (§2.2) */
 async function getMergeState(g: SimpleGit): Promise<{ inProgress: ProgressState; conflicted: string[] }> {
-  const gitDir = (await g.revparse(['--absolute-git-dir'])).trim();
+  // Windows では git プロセスの起動に時間がかかるため、互いに依存しない gitdir のパス取得と status 取得を並列に実行する
+  const [gitDirRaw, st] = await Promise.all([g.revparse(['--absolute-git-dir']), readOnlyStatus(g)]);
+  const gitDir = gitDirRaw.trim();
   const has = (name: string) => existsSync(path.join(gitDir, name));
   const inProgress: ProgressState = has('MERGE_HEAD')
     ? 'merge'
@@ -111,7 +113,6 @@ async function getMergeState(g: SimpleGit): Promise<{ inProgress: ProgressState;
       : has('CHERRY_PICK_HEAD')
         ? 'cherry-pick'
         : null;
-  const st = await readOnlyStatus(g);
   return { inProgress, conflicted: st.conflicted.map(norm) };
 }
 
@@ -769,19 +770,36 @@ gitRouter.post('/fetch', async (req, res) => {
 /**
  * 既定ブランチの推定 (origin/HEAD → init.defaultBranch → main/master → 現在のブランチ)。
  * 一括削除の「マージ済み」判定の基準に使う。
+ * originHead は `git symbolic-ref --short refs/remotes/origin/HEAD` の出力、
+ * configured は `git config --get init.defaultBranch` の出力。
+ * これらのコマンドは、呼び出し側でほかの git コマンドと並列に実行する
  */
-async function resolveDefaultBranch(
-  g: SimpleGit,
+function resolveDefaultBranch(
+  originHead: string,
+  configured: string,
   localNames: Set<string>,
   current: string,
-): Promise<string | null> {
-  const head = await g.raw(['symbolic-ref', '--short', 'refs/remotes/origin/HEAD']).catch(() => '');
-  const fromRemote = head.trim().replace(/^[^/]+\//, '');
+): string | null {
+  const fromRemote = originHead.trim().replace(/^[^/]+\//, '');
   if (fromRemote && localNames.has(fromRemote)) return fromRemote;
-  const configured = (await g.raw(['config', '--get', 'init.defaultBranch']).catch(() => '')).trim();
-  if (configured && localNames.has(configured)) return configured;
+  const conf = configured.trim();
+  if (conf && localNames.has(conf)) return conf;
   for (const name of ['main', 'master']) if (localNames.has(name)) return name;
   return localNames.has(current) ? current : null;
+}
+
+/**
+ * %(upstream:track,nobracket) の出力 ("ahead 2, behind 3" / "ahead 2" / "behind 3" / "gone" / "") から、
+ * 追跡先より進んでいるコミット数 (ahead) と遅れているコミット数 (behind) を得る。
+ * 追跡先が消えた (gone) 場合は null、空文字列 (追跡先と一致) の場合は両方とも 0 とする。
+ * 追跡先が未設定のブランチについては、呼び出し側でこの関数を呼ばない
+ */
+function parseUpstreamTrack(track: string): { ahead: number; behind: number } | null {
+  const t = track.trim();
+  if (t === 'gone') return null;
+  const ahead = Number(/ahead (\d+)/.exec(t)?.[1] ?? 0);
+  const behind = Number(/behind (\d+)/.exec(t)?.[1] ?? 0);
+  return { ahead, behind };
 }
 
 /** 既定ブランチにマージ済みのローカルブランチ名 (既定ブランチ自身は含めない) */
@@ -799,24 +817,33 @@ async function mergedBranchNames(g: SimpleGit, defaultBranch: string | null): Pr
 
 gitRouter.get('/branches', async (req, res) => {
   const g = git(req.query.repo);
-  const b = await g.branch();
-  const branches = Object.values(b.branches);
-  const localNames = new Set(branches.filter((br) => !br.name.startsWith('remotes/')).map((br) => br.name));
-  const defaultBranch = await resolveDefaultBranch(g, localNames, b.current);
-  const merged = await mergedBranchNames(g, defaultBranch);
+  // Windows では git プロセスの起動 1 回ごとに数十〜数百 ms かかるため、互いに依存しない git コマンドはまとめて並列に実行する
   // 追跡先は短縮名 (origin/main) だけでなくリモート名と向こう側のフル ref も返す。
   // 同期機能が `git fetch <remote> <remoteRef>:refs/heads/<local>` を組み立てるのに使う
   // (短縮名だけでは origin/feature/x のどこまでがリモート名か判別できないため)
   // %(worktreepath) はそのブランチをチェックアウトしているワークツリーのパス (どこにも無ければ空)
-  const upstreamRaw = await g.raw([
-    'for-each-ref',
-    '--format=%(refname:short)%00%(upstream:short)%00%(upstream:remotename)%00%(upstream:remoteref)%00%(worktreepath)',
-    'refs/heads',
+  // %(upstream:track,nobracket) を使うと、ブランチごとに git rev-list を実行せずに、
+  // 追跡先より進んでいるコミット数と遅れているコミット数を取得できる
+  const [b, upstreamRaw, originHead, configuredDefault, worktreeList] = await Promise.all([
+    g.branch(),
+    g.raw([
+      'for-each-ref',
+      '--format=%(refname:short)%00%(upstream:short)%00%(upstream:remotename)%00%(upstream:remoteref)%00%(worktreepath)%00%(upstream:track,nobracket)',
+      'refs/heads',
+    ]),
+    g.raw(['symbolic-ref', '--short', 'refs/remotes/origin/HEAD']).catch(() => ''),
+    g.raw(['config', '--get', 'init.defaultBranch']).catch(() => ''),
+    g.raw(['worktree', 'list', '--porcelain']).catch(() => ''),
   ]);
+  const branches = Object.values(b.branches);
+  const localNames = new Set(branches.filter((br) => !br.name.startsWith('remotes/')).map((br) => br.name));
+  const defaultBranch = resolveDefaultBranch(originHead, configuredDefault, localNames, b.current);
+  const merged = await mergedBranchNames(g, defaultBranch);
   const upstreamByBranch = new Map<string, { upstream: string; upstreamRemote: string; upstreamRef: string }>();
   const worktreeByBranch = new Map<string, string>();
+  const counts = new Map<string, { ahead: number; behind: number }>();
   for (const line of upstreamRaw.split('\n')) {
-    const [name, upstream, upstreamRemote, upstreamRef, worktreePath] = line.split('\0');
+    const [name, upstream, upstreamRemote, upstreamRef, worktreePath, track] = line.split('\0');
     if (name && worktreePath) worktreeByBranch.set(name, norm(worktreePath.trim()));
     if (name && upstream) {
       upstreamByBranch.set(name, {
@@ -824,31 +851,13 @@ gitRouter.get('/branches', async (req, res) => {
         upstreamRemote: upstreamRemote ?? '',
         upstreamRef: upstreamRef ?? '',
       });
+      const c = parseUpstreamTrack(track ?? '');
+      if (c) counts.set(name, c);
     }
   }
-  const counts = new Map<string, { ahead: number; behind: number }>();
-  await Promise.all(
-    branches.map(async (branch) => {
-      const upstream = upstreamByBranch.get(branch.name)?.upstream;
-      if (!upstream) return;
-      const out = await g.raw(['rev-list', '--left-right', '--count', `${branch.name}...${upstream}`]).catch(() => '');
-      const [aheadRaw, behindRaw] = out.trim().split(/\s+/);
-      const ahead = Number(aheadRaw);
-      const behind = Number(behindRaw);
-      if (Number.isFinite(ahead) && Number.isFinite(behind)) counts.set(branch.name, { ahead, behind });
-    }),
-  );
   // メインのワークツリー (一覧の先頭) は git worktree remove で消せないので、クライアントで削除を無効にする
-  const mainWorktree =
-    worktreeByBranch.size > 0
-      ? await g
-          .raw(['worktree', 'list', '--porcelain'])
-          .then((out) => {
-            const m = out.match(/^worktree (.+)$/m);
-            return m ? norm(m[1].trim()) : null;
-          })
-          .catch(() => null)
-      : null;
+  const mainWorktreeMatch = worktreeByBranch.size > 0 ? /^worktree (.+)$/m.exec(worktreeList) : null;
+  const mainWorktree = mainWorktreeMatch ? norm(mainWorktreeMatch[1].trim()) : null;
   res.json({
     current: b.current,
     defaultBranch,

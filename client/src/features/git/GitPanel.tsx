@@ -197,23 +197,49 @@ function statusClass(f: GitFileStatus, staged: boolean): string {
 
 /** tab は最上位タブ (コミット/ログ/ブランチ) から与えられる */
 export function GitPanel({ tab }: { tab: GitTab }) {
-  const { repoRoot, status, loading, refreshStatus, logFilter, logCommit } = useGit();
+  const { repoRoot, status, loading, refreshStatus, logFilter, logCommit, refsVersion } = useGit();
   const show = useToast((s) => s.show);
   const [message, setMessage] = useState('');
   const [amend, setAmend] = useState(false);
   const [busy, setBusy] = useState(false);
   // null = 読み込み中 (リポジトリ切替直後に前のリポジトリの一覧を見せないため)
   const [branches, setBranches] = useState<GitBranch[] | null>(null);
-  // ブランチ一覧の取得世代。古い応答 (切替前のリポジトリ等) で上書きしないための番号
-  const branchesSeq = useRef(0);
+  // リポジトリ切替のたびに増やす世代番号。切替前に開始した取得の応答で、ブランチ一覧を上書きしないために使う
+  const branchesGen = useRef(0);
+  /**
+   * ブランチ一覧を取得中か。取得中に再取得を要求された場合は、最後に要求されたリポジトリのルートパスを
+   * branchesPending に保持し、取得完了後にそのパスで 1 回だけ再取得する
+   */
+  const branchesInFlight = useRef(false);
+  const branchesPending = useRef<string | null>(null);
+  /**
+   * ブランチ一覧の取得。git 操作の直後は、status の更新や .git の監視をきっかけに取得要求が続く。
+   * 要求ごとに取得して古い応答を破棄すると、要求が続く間は一覧が更新されない。
+   * そこで、進行中の取得が完了したらその結果を一覧に反映し、その間に届いた要求は完了後の 1 回の再取得にまとめる
+   */
   const loadBranches = (root: string) => {
-    const seq = ++branchesSeq.current;
+    if (branchesInFlight.current) {
+      branchesPending.current = root;
+      return;
+    }
+    branchesInFlight.current = true;
+    const gen = branchesGen.current;
     api
       .gitBranches(root)
       .then((r) => {
-        if (seq === branchesSeq.current) setBranches(r.branches);
+        if (gen === branchesGen.current) setBranches(r.branches);
       })
-      .catch(toastError);
+      .catch((e) => {
+        if (gen === branchesGen.current) toastError(e);
+      })
+      .finally(() => {
+        // リポジトリ切替時に取得状態を初期化しているため、切替前に開始した取得の完了処理は省略する
+        if (gen !== branchesGen.current) return;
+        branchesInFlight.current = false;
+        const next = branchesPending.current;
+        branchesPending.current = null;
+        if (next) loadBranches(next);
+      });
   };
   const [collapsedBranchGroups, setCollapsedBranchGroups] = useState<Set<string>>(new Set());
   /** ローカルブランチの一括削除モード。ON の間はブランチの他操作を止める */
@@ -413,13 +439,17 @@ export function GitPanel({ tab }: { tab: GitTab }) {
     setBulkForce(new Set());
     setKeepBranches(repoRoot ? loadBranchKeep(repoRoot) : new Set());
     setBranches(null);
-    branchesSeq.current++;
+    branchesGen.current++;
+    branchesInFlight.current = false;
+    branchesPending.current = null;
   }, [repoRoot]);
 
+  // アプリ外でのチェックアウト等で status が更新されたときに加え、
+  // アプリ内での git 操作の直後に refsVersion が進んだときにも、ブランチ一覧を再取得する
   useEffect(() => {
     if (repoRoot && tab === 'branches' && !loading) loadBranches(repoRoot);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [repoRoot, tab, status, loading]);
+  }, [repoRoot, tab, status, loading, refsVersion]);
 
   // キーボードで選択を動かしたとき、その行が隠れていればスクロールして見せる
   useEffect(() => {

@@ -34,6 +34,13 @@ interface GitStore {
   logFilter: LogFilter | null;
   /** ログのコミット指定 (そのコミットと祖先を表示)。パス絞り込みとは排他。null なら指定なし */
   logCommit: string | null;
+  /**
+   * アプリから git コマンド (切替・名前変更・削除等) を実行するたびに進める番号。
+   * ブランチ一覧はこれを契機に、status の取得完了を待たずに取り直す
+   */
+  refsVersion: number;
+  /** refsVersion を進める (git コマンドの実行直後に呼ぶ) */
+  notifyRefsChanged: () => void;
   checkRepo: (dirPath: string) => Promise<void>;
   refreshStatus: () => Promise<void>;
   setLogFilter: (f: LogFilter | null) => void;
@@ -97,6 +104,9 @@ export const useGit = create<GitStore>((set, get) => ({
   mergeState: NO_MERGE,
   logFilter: null,
   logCommit: null,
+  refsVersion: 0,
+
+  notifyRefsChanged: () => set((s) => ({ refsVersion: s.refsVersion + 1 })),
 
   checkRepo: async (dirPath) => {
     const seq = ++checkSeq;
