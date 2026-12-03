@@ -19,6 +19,7 @@ import { openRepoGroupsDialog } from '../../app/RepoGroupsDialog';
 import { openAiChat } from '../aichat/aiChatStore';
 import { openTerminal, openTerminalAt } from '../terminal/terminalStore';
 import { openQuickOpen } from '../search/QuickOpen';
+import { previewPrintBlocker, printMarkdownPreview } from '../preview/MarkdownPreview';
 import { useSideBar } from '../../stores/sideBar';
 import { appTabId, isCommandPaletteKey, type AppTabWindow } from '../../lib/appTabs';
 import { backupBranchRegex } from '../../lib/backupBranch';
@@ -240,6 +241,14 @@ function buildCommands(inRepo: boolean, currentBranch: string | null): PaletteIt
       detail: 'Go to File (Quick Open)',
       disabled: repoOnly,
       run: openQuickOpen,
+    },
+    {
+      // Markdown プレビューのツールバーの印刷ボタンと同じ
+      key: 'markdown.print',
+      label: 'Markdown プレビューを印刷',
+      detail: 'Markdown: Print Preview',
+      disabled: previewPrintBlocker() ?? undefined,
+      run: printMarkdownPreview,
     },
     { key: 'terminal', label: 'ターミナル', detail: 'Terminal', run: () => void openTerminal() },
     {

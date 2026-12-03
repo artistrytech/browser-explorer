@@ -57,6 +57,17 @@ export function OutlineIcon() {
   );
 }
 
+/** 印刷 (プリンタ) */
+export function PrintIcon() {
+  return (
+    <Icon>
+      <path d="M4.5 5.5v-3h7v3" />
+      <path d="M4.5 11.5h-2v-6h11v6h-2" />
+      <path d="M4.5 9.5h7v4h-7Z" />
+    </Icon>
+  );
+}
+
 /** 全画面 (四隅のかぎ) */
 export function FullscreenIcon() {
   return (

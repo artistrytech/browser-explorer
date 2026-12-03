@@ -17,9 +17,10 @@ import {
   setPreviewZoom,
   zoomPreviewBy,
   togglePreviewOutline,
+  printMarkdownPreview,
 } from '../preview/MarkdownPreview';
 import { PenIcon } from '../../components/PenIcon';
-import { EyeIcon, FullscreenIcon, OutlineIcon, ReloadIcon, SaveIcon } from './EditorIcons';
+import { EyeIcon, FullscreenIcon, OutlineIcon, PrintIcon, ReloadIcon, SaveIcon } from './EditorIcons';
 import styles from './EditorPane.module.scss';
 import { createCssModuleClassNames } from '../../lib/cssModule';
 
@@ -349,7 +350,7 @@ export function EditorPane() {
   );
 }
 
-/** プレビュー表示中のツールバー: 見出し一覧の表示切替、拡大率 (−/+ で STEP ずつ、% 表示クリックで 100%) と全画面 */
+/** プレビュー表示中のツールバー: 見出し一覧の表示切替、拡大率 (−/+ で STEP ずつ、% 表示クリックで 100%)、全画面と印刷 */
 function PreviewControls() {
   const zoom = useSettings((s) => s.settings.previewZoom);
   const showOutline = useSettings((s) => s.settings.previewOutline);
@@ -387,6 +388,9 @@ function PreviewControls() {
       </span>
       <button className={cx('tool-btn')} title="全画面モード (Esc で終了)" onClick={() => setFullscreen(true)}>
         <FullscreenIcon />
+      </button>
+      <button className={cx('tool-btn')} title="印刷 (ライト配色。PDF にも保存できます)" onClick={printMarkdownPreview}>
+        <PrintIcon />
       </button>
     </>
   );

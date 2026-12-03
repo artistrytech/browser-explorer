@@ -6,9 +6,12 @@ import { api } from '../../api/client';
 import { monaco } from '../editor/monacoSetup';
 import { useEditor } from '../../stores/editor';
 import { useSettings, clampPreviewZoom, PREVIEW_ZOOM_STEP } from '../../stores/settings';
-import { parentPath, joinPath } from '../../lib/paths';
+import { parentPath, joinPath, baseName } from '../../lib/paths';
+import { toastError } from '../../stores/toast';
 import { savePreviewScroll, loadPreviewScroll, type PreviewScrollPos } from '../../lib/previewViewMemory';
 import { renderMermaid } from './mermaid';
+import { codeBlockLang, colorizeCode } from './codeColorize';
+import { printMarkdownBody } from './printMarkdown';
 import { MermaidDialog } from './MermaidDialog';
 import { openInNewTab, wantsNewTab } from '../../lib/appTabs';
 import styles from './MarkdownPreview.module.scss';
@@ -78,6 +81,22 @@ export function openMarkdownPreview(path: string, newTab = false): void {
 export function togglePreviewOutline(): void {
   const s = useSettings.getState();
   s.update({ previewOutline: !s.settings.previewOutline });
+}
+
+/** 表示中のプレビューの本文 (印刷の対象)。プレビューを表示していなければ null */
+let shownPreview: { path: string; body: HTMLElement } | null = null;
+
+/** 印刷できない理由 (表示中のプレビューが無い)。印刷できるなら null */
+export function previewPrintBlocker(): string | null {
+  return shownPreview ? null : 'Markdown のプレビューを表示中のみ使えます';
+}
+
+/** 表示中のプレビューを印刷する (常にライト配色。印刷ダイアログから PDF にも保存できる) */
+export function printMarkdownPreview(): void {
+  if (!shownPreview) return;
+  const { path, body } = shownPreview;
+  const dark = useSettings.getState().settings.theme === 'dark';
+  printMarkdownBody(body, baseName(path), dark).catch(toastError);
 }
 
 /** プレビューの拡大率を指定値に (設定として永続化) */
@@ -260,31 +279,6 @@ function resolveRef(mdPath: string, ref: string): string {
   return out.reduce((acc, seg) => joinPath(acc, seg), base);
 }
 
-/** Markdown の言語名 → Monaco の言語 ID (colorize 用)。無ければ null (装飾なし) */
-function monacoLangFor(name: string): string | null {
-  const n = name.toLowerCase();
-  const alias: Record<string, string> = {
-    js: 'javascript',
-    jsx: 'javascript',
-    ts: 'typescript',
-    tsx: 'typescript',
-    sh: 'shell',
-    bash: 'shell',
-    zsh: 'shell',
-    yml: 'yaml',
-    py: 'python',
-    rb: 'ruby',
-    cs: 'csharp',
-    'c++': 'cpp',
-    md: 'markdown',
-    ps1: 'powershell',
-    text: 'plaintext',
-    txt: 'plaintext',
-  };
-  const id = alias[n] ?? n;
-  return monaco.languages.getLanguages().some((l) => l.id === id) ? id : null;
-}
-
 export function MarkdownPreview({ path: current, content }: { path: string; content: string }) {
   const fullscreen = useMarkdownPreview((s) => s.fullscreen);
   const setFullscreen = useMarkdownPreview((s) => s.setFullscreen);
@@ -336,6 +330,17 @@ export function MarkdownPreview({ path: current, content }: { path: string; cont
     const raw = md.parse(content, { async: false });
     return DOMPurify.sanitize(raw, { USE_PROFILES: { html: true } });
   }, [content]);
+
+  // 印刷 (ツールバーのボタン・コマンドパレット) の対象として登録する
+  useEffect(() => {
+    const body = bodyRef.current;
+    if (!body) return;
+    const entry = { path: current, body };
+    shownPreview = entry;
+    return () => {
+      if (shownPreview === entry) shownPreview = null;
+    };
+  }, [current]);
 
   useEffect(() => {
     const saved = loadPreviewScroll(current);
@@ -594,15 +599,12 @@ export function MarkdownPreview({ path: current, content }: { path: string; cont
     });
 
     host.querySelectorAll<HTMLElement>('pre > code[class*="language-"]').forEach((code) => {
-      const m = /language-([\w+#.-]+)/.exec(code.className);
-      const lang = m ? monacoLangFor(m[1]) : null;
-      if (!lang || lang === 'plaintext') return;
+      const lang = codeBlockLang(code);
+      if (!lang) return;
       // 色付け後の DOM は <br/> で改行しているため textContent から改行が消える。元本文を保持する
       const text = code.dataset.src ?? code.textContent ?? '';
       code.dataset.src = text;
-      // 本文末尾の改行は colorize だと空行として描画され、色付け前より 1 行伸びてしまうので除く
-      monaco.editor
-        .colorize(text.replace(/\r?\n$/, ''), lang, { tabSize: 4 })
+      colorizeCode(text, lang)
         .then((html) => {
           if (cancelled) return;
           code.innerHTML = html;
