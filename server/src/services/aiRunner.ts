@@ -1,7 +1,7 @@
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { promisify } from 'node:util';
 import { broadcastEvent } from '../ws/watcher.js';
-import { AI_CLAUDE_PERMISSIONS, AI_CODEX_SANDBOXES } from './appConfigStore.js';
+import { AI_AGY_PERMISSIONS, AI_CLAUDE_PERMISSIONS, AI_CODEX_SANDBOXES, AI_MODEL_RE } from './appConfigStore.js';
 import {
   recordSession,
   saveTurnProgress,
@@ -15,9 +15,10 @@ import { needsShell, which } from './commandPath.js';
 const execFileAsync = promisify(execFile);
 
 /**
- * AI チャットの実行: codex / claude の CLI を非対話モードで起動し、JSONL の出力を表示用の項目 (AiItem) に変換する。
+ * AI チャットの実行: codex / claude / agy の CLI を非対話モードで起動し、JSONL の出力を表示用の項目 (AiItem) に変換する。
  * - codex: codex exec --json (続けるときは codex exec resume <thread_id>)
  * - claude: claude -p --output-format stream-json --verbose (続けるときは --resume <session_id>)
+ * - agy: agy --output-format stream-json (続けるときは --resume <conversation_id>)
  * 依頼文は標準入力で渡す (引数にしない → 長文・改行・記号をそのまま渡せ、シェルの解釈も受けない)。
  * 途中経過は WS の ai:turn で全クライアントへ送り、DB にも保存する。
  */
@@ -33,12 +34,14 @@ export interface AiAgentInfo {
 export const AI_EFFORTS: Record<AiAgent, string[]> = {
   codex: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
   claude: ['low', 'medium', 'high', 'xhigh', 'max'],
+  agy: ['low', 'medium', 'high', 'xhigh', 'max'],
 };
 
-/** 依頼ごとに選べる権限 (Codex はサンドボックス、Claude は権限モード) */
+/** 依頼ごとに選べる権限 (Codex はサンドボックス、Claude / Antigravity は権限モード) */
 export const AI_PERMISSIONS: Record<AiAgent, readonly string[]> = {
   codex: AI_CODEX_SANDBOXES,
   claude: AI_CLAUDE_PERMISSIONS,
+  agy: AI_AGY_PERMISSIONS,
 };
 
 async function detect(cmd: AiAgent): Promise<AiAgentInfo> {
@@ -61,11 +64,11 @@ async function detect(cmd: AiAgent): Promise<AiAgentInfo> {
 let detected: { at: number; agents: Record<AiAgent, AiAgentInfo> } | null = null;
 const DETECT_TTL_MS = 30_000;
 
-/** codex / claude の有無 (PATH が通っているか)。短時間はキャッシュする */
+/** codex / claude / agy の有無 (PATH が通っているか)。短時間はキャッシュする */
 export async function detectAgents(force = false): Promise<Record<AiAgent, AiAgentInfo>> {
   if (!force && detected && Date.now() - detected.at < DETECT_TTL_MS) return detected.agents;
-  const [codex, claude] = await Promise.all([detect('codex'), detect('claude')]);
-  detected = { at: Date.now(), agents: { codex, claude } };
+  const [codex, claude, agy] = await Promise.all([detect('codex'), detect('claude'), detect('agy')]);
+  detected = { at: Date.now(), agents: { codex, claude, agy } };
   return detected.agents;
 }
 
@@ -104,6 +107,39 @@ export async function listCodexModels(): Promise<CodexModelInfo[]> {
             .filter((e): e is string => typeof e === 'string')
         : [],
     }));
+}
+
+export interface AgyModelInfo {
+  slug: string;
+  displayName: string;
+}
+
+/** agy models のモデル一覧 (設定画面の入力サポート用) */
+export async function listAgyModels(): Promise<AgyModelInfo[]> {
+  const info = (await detectAgents()).agy;
+  if (!info.path) {
+    const err = new Error('agy が PATH に見つかりません') as Error & { status?: number };
+    err.status = 400;
+    throw err;
+  }
+  const { stdout } = await execFileAsync(info.path, ['models'], {
+    windowsHide: true,
+    timeout: 60_000,
+    maxBuffer: 16 * 1024 * 1024,
+    shell: needsShell(info.path),
+  });
+  const models: AgyModelInfo[] = [];
+  const seen = new Set<string>();
+  for (const line of stdout.split(/\r?\n/)) {
+    const tab = line.indexOf('\t');
+    if (tab < 0) continue;
+    const slug = line.slice(0, tab).trim();
+    const displayName = line.slice(tab + 1).trim() || slug;
+    if (!slug || !AI_MODEL_RE.test(slug) || seen.has(slug)) continue;
+    seen.add(slug);
+    models.push({ slug, displayName });
+  }
+  return models;
 }
 
 /** ツール出力として保持する上限 (長いコマンド出力で DB と WS が膨らまないように) */
@@ -347,6 +383,100 @@ function claudeEvent(r: Running, ev: Record<string, unknown>): void {
   }
 }
 
+// --- agy --output-format stream-json ---
+
+/** agy のツール呼び出しの 1 行要約 */
+function agyToolTitle(name: string, params: Record<string, unknown>): string {
+  if (name === 'run_command' && params.CommandLine) return `$ ${str(params.CommandLine)}`;
+  const pathVal = params.Path ?? params.TargetFile ?? params.AbsolutePath ?? params.FilePath ?? params.DirectoryPath;
+  if (pathVal) return `${name} ${str(pathVal)}`;
+  if (params.Query) return `${name} ${str(params.Query)}${params.SearchPath ? ` (${str(params.SearchPath)})` : ''}`;
+  if (params.Pattern) return `${name} ${str(params.Pattern)}${params.SearchDirectory ? ` (${str(params.SearchDirectory)})` : ''}`;
+  if (params.query) return `${name} ${str(params.query)}`;
+  if (params.Url ?? params.url) return `${name} ${str(params.Url ?? params.url)}`;
+  return name || '(tool)';
+}
+
+/** テキスト / 思考の増分 (delta) を既存項目に追記する */
+function appendDelta(r: Running, kind: 'text' | 'reasoning', key: string, delta: string): void {
+  if (!delta) return;
+  const i = r.index.get(key);
+  const prev = i === undefined ? undefined : r.turn.items[i];
+  const text = prev && prev.kind === kind ? prev.text + delta : delta;
+  upsert(r, { kind, key, text });
+}
+
+function agyEvent(r: Running, ev: Record<string, unknown>): void {
+  if (ev.conversation_id) setSession(r, ev.conversation_id);
+  switch (ev.event) {
+    case 'init':
+      return;
+    case 'step_update': {
+      const u = (ev.step_update ?? {}) as Record<string, unknown>;
+      if (u.conversation_id) setSession(r, u.conversation_id);
+      const stepIdx = str(u.step_index);
+      const key = `agy-${stepIdx}`;
+      switch (u.step_type) {
+        case 'agent_response':
+          if (typeof u.thinking_delta === 'string') appendDelta(r, 'reasoning', `agy-think-${stepIdx}`, u.thinking_delta);
+          if (typeof u.text_delta === 'string') appendDelta(r, 'text', key, u.text_delta);
+          if (u.error) addError(r, str(u.error));
+          return;
+        case 'thinking':
+        case 'reasoning':
+        case 'thought':
+          appendDelta(r, 'reasoning', key, str(u.thinking_delta ?? u.text_delta ?? u.text));
+          return;
+        case 'tool': {
+          const info = (u.tool_info ?? {}) as Record<string, unknown>;
+          const name = str(info.name ?? u.tool_name);
+          const params = (info.parameters && typeof info.parameters === 'object' ? info.parameters : {}) as Record<
+            string,
+            unknown
+          >;
+          const hasError = u.state === 'ERROR' || u.state === 'FAILED' || info.error !== undefined;
+          const outputRaw = info.error !== undefined ? info.error : info.output;
+          upsert(r, {
+            kind: 'tool',
+            key,
+            title: agyToolTitle(name, params),
+            detail: Object.keys(params).length > 0 ? clip(JSON.stringify(params, null, 2)) : undefined,
+            output: outputRaw !== undefined ? clip(str(outputRaw)) : undefined,
+            status: hasError ? 'error' : u.state === 'DONE' ? 'done' : 'running',
+          });
+          return;
+        }
+        case 'error':
+          addError(r, str(u.error ?? u.message ?? u.text_delta) || 'エラーが発生しました');
+          return;
+        case 'user_input':
+        case 'system_message':
+          return;
+      }
+      return;
+    }
+    case 'result': {
+      const res = (ev.result ?? {}) as Record<string, unknown>;
+      if (res.conversation_id) setSession(r, res.conversation_id);
+      const u = (res.usage ?? {}) as Record<string, unknown>;
+      if (u.input_tokens !== undefined || u.output_tokens !== undefined) {
+        const thinking =
+          typeof u.thinking_tokens === 'number' && u.thinking_tokens > 0 ? ` (思考 ${u.thinking_tokens})` : '';
+        r.turn.usage = `入力 ${u.input_tokens ?? '?'} (キャッシュ ${u.cache_read_tokens ?? 0}) / 出力 ${u.output_tokens ?? '?'}${thinking} トークン`;
+      }
+      // ストリーミングの text_delta が無く response だけ返った場合の補完
+      const resp = str(res.response);
+      if (resp && !r.turn.items.some((i) => i.kind === 'text')) {
+        upsert(r, { kind: 'text', key: 'agy-result', text: resp });
+      }
+      if (res.status && res.status !== 'SUCCESS') {
+        addError(r, str(res.error) || `失敗しました (${str(res.status)})`);
+      }
+      return;
+    }
+  }
+}
+
 // --- 起動 ---
 
 /** 引数に渡す値は CLI の引数として安全な文字だけ (.cmd 経由でシェルを通す場合もあるため) */
@@ -383,6 +513,16 @@ function buildArgs(turn: AiTurn, resumeId: string | null, shell: boolean): strin
     if (turn.effort) args.push('-c', `model_reasoning_effort=${turn.effort}`);
     if (resumeId) args.push(resumeId);
     args.push('-'); // 依頼文は標準入力から
+    return args;
+  }
+  if (turn.agent === 'agy') {
+    const args = ['--output-format', 'stream-json'];
+    if (turn.permission === 'bypassPermissions') args.push('--dangerously-skip-permissions');
+    else if (turn.permission === 'sandbox') args.push('--sandbox', '--dangerously-skip-permissions');
+    else if (turn.permission) args.push('--mode', turn.permission);
+    if (turn.model) args.push('--model', turn.model);
+    if (turn.effort) args.push('--effort', turn.effort);
+    if (resumeId) args.push('--resume', resumeId);
     return args;
   }
   const args = ['-p', '--output-format', 'stream-json', '--verbose', '--permission-mode', turn.permission];
@@ -467,6 +607,7 @@ export async function runTurn(turn: AiTurn, resumeId: string | null): Promise<vo
       }
       try {
         if (turn.agent === 'codex') codexEvent(r, ev);
+        else if (turn.agent === 'agy') agyEvent(r, ev);
         else claudeEvent(r, ev);
       } catch (e) {
         logger.warn(`AI チャット: 出力の解析に失敗しました: ${e instanceof Error ? e.message : String(e)}`, {
@@ -535,7 +676,7 @@ function killTree(child: ChildProcess): void {
 
 /**
  * 会話に残さない 1 回きりの依頼 (コードマップの AI 生成など)。最後の応答の本文を返す。
- * 読み取り専用で動かす: Claude は Read / Grep / Glob 以外を拒否 (dontAsk)、Codex は read-only サンドボックス。
+ * 読み取り専用で動かす: Claude は Read / Grep / Glob 以外を拒否 (dontAsk)、Codex は read-only サンドボックス、Antigravity は plan モード。
  * signal で中断すると子プロセスごと終了させる。
  */
 export async function runOneShot(
@@ -547,7 +688,9 @@ export async function runOneShot(
   const args =
     agent === 'codex'
       ? ['exec', '--json', '--skip-git-repo-check', '-c', 'sandbox_mode=read-only', '-']
-      : ['-p', '--output-format', 'json', '--permission-mode', 'dontAsk', '--allowedTools', 'Read,Grep,Glob'];
+      : agent === 'agy'
+        ? ['--output-format', 'json', '--mode', 'plan']
+        : ['-p', '--output-format', 'json', '--permission-mode', 'dontAsk', '--allowedTools', 'Read,Grep,Glob'];
   const child = spawn(info.path, args, {
     cwd: opts.cwd,
     env: childEnv(),
@@ -587,6 +730,18 @@ export async function runOneShot(
       throw new Error(str(result?.result) || stderr.trim() || `claude が失敗しました (終了コード ${code})`);
     }
     return str(result.result);
+  }
+  if (agent === 'agy') {
+    let result: Record<string, unknown> | null = null;
+    try {
+      result = JSON.parse(stdout.trim().split(/\r?\n/).pop() ?? '');
+    } catch {
+      /* 下で失敗として扱う */
+    }
+    if (!result || result.status !== 'SUCCESS' || code !== 0) {
+      throw new Error(str(result?.error) || stderr.trim() || `agy が失敗しました (終了コード ${code})`);
+    }
+    return str(result.response);
   }
   // codex: JSONL のうち最後の agent_message
   let text = '';

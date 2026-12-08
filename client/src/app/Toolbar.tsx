@@ -105,7 +105,7 @@ export function Toolbar() {
       </button>
       <button
         className={cx(`tool-btn${aiChatOpen ? ' active' : ''}`)}
-        title={`AI チャット (Codex / Claude) を${aiChatOpen ? '隠す' : '表示'}`}
+        title={`AI チャット (Codex / Claude / Antigravity) を${aiChatOpen ? '隠す' : '表示'}`}
         aria-pressed={aiChatOpen}
         onClick={toggleAiChat}
       >

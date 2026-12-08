@@ -23,6 +23,7 @@ import { useToast, toastError } from '../../stores/toast';
 import { openSettingsTab } from '../../stores/ui';
 import { copyText } from '../../lib/clipboard';
 import { baseName } from '../../lib/paths';
+import { AI_LABELS } from '../aichat/aiChatStore';
 import type { AiAgent, CodeItem, CodeRange, CodeRelation } from '../../types';
 import {
   isLeftRelation,
@@ -222,7 +223,7 @@ function CodeMapView() {
   } = useCodeMap();
   const theme = useSettings((s) => s.settings.theme);
   const flow = useReactFlow();
-  const [agents, setAgents] = useState<Record<AiAgent, boolean>>({ claude: false, codex: false });
+  const [agents, setAgents] = useState<Record<AiAgent, boolean>>({ claude: false, codex: false, agy: false });
   /** ドラッグで動かしたノードの位置 (グラフの形が変わったら自動配置に戻す) */
   const [manual, setManual] = useState<Map<string, { x: number; y: number }>>(new Map());
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -231,7 +232,13 @@ function CodeMapView() {
   useEffect(() => {
     api
       .aiAgents()
-      .then((r) => setAgents({ claude: r.agents.claude.available, codex: r.agents.codex.available }))
+      .then((r) =>
+        setAgents({
+          claude: r.agents.claude.available,
+          codex: r.agents.codex.available,
+          agy: r.agents.agy.available,
+        }),
+      )
       .catch(() => {});
   }, []);
 
@@ -378,7 +385,11 @@ function CodeMapView() {
       disabled: !agents[agent],
       action: () => void useCodeMap.getState().start(origin, 'ai', agent),
     });
-    useContextMenu.getState().open(r.left, r.bottom + 2, [item('claude', 'Claude で作成'), item('codex', 'Codex で作成')]);
+    useContextMenu.getState().open(r.left, r.bottom + 2, [
+      item('claude', 'Claude で作成'),
+      item('codex', 'Codex で作成'),
+      item('agy', 'Antigravity で作成'),
+    ]);
   };
 
   const rootNode = rootId ? nodes[rootId] : null;
@@ -423,6 +434,9 @@ function CodeMapView() {
               </button>
               <button className={cx('btn')} disabled={!agents.codex} onClick={() => void useCodeMap.getState().start(origin, 'ai', 'codex')}>
                 Codex で作成
+              </button>
+              <button className={cx('btn')} disabled={!agents.agy} onClick={() => void useCodeMap.getState().start(origin, 'ai', 'agy')}>
+                Antigravity で作成
               </button>
             </div>
           )}
@@ -475,7 +489,7 @@ function CodeMapView() {
         </span>
         {session && (
           <span className={cx('codemap-chip')} title={session.root}>
-            {session.provider === 'ai' ? `AI: ${session.agent === 'codex' ? 'Codex' : 'Claude'}` : session.serverLabel}
+            {session.provider === 'ai' ? `AI: ${AI_LABELS[session.agent ?? 'claude']}` : session.serverLabel}
           </span>
         )}
         {busyAi && (
@@ -520,7 +534,7 @@ function CodeMapView() {
           作り直す
         </button>
         {provider === 'lsp' && (
-          <button className={cx('btn small')} title="言語サーバの代わりに AI (Claude / Codex) で作る" disabled={!origin} onClick={aiMenu}>
+          <button className={cx('btn small')} title="言語サーバの代わりに AI (Claude / Codex / Antigravity) で作る" disabled={!origin} onClick={aiMenu}>
             AI で作成 ▾
           </button>
         )}

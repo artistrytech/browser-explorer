@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api } from '../api/client';
 import { toastError } from '../stores/toast';
-import type { AiAgentInfo, AiAgent, AppSettings, CodexModelInfo } from '../types';
+import type { AgyModelInfo, AiAgentInfo, AiAgent, AppSettings, CodexModelInfo } from '../types';
 import styles from './SettingsDialog.module.scss';
 import { createCssModuleClassNames } from '../lib/cssModule';
 import { permissionLabel } from '../features/aichat/aiPermissions';
@@ -20,6 +20,13 @@ const CLAUDE_PERMISSIONS: AppSettings['aiClaudePermission'][] = [
   'manual',
   'bypassPermissions',
 ];
+const AGY_PERMISSIONS: AppSettings['aiAgyPermission'][] = [
+  'accept-edits',
+  'auto',
+  'plan',
+  'sandbox',
+  'bypassPermissions',
+];
 
 /** 1 行 1 つのモデル名 (入力途中の空行も保つため、ここでは整えない。保存時にサーバで正規化する) */
 const toLines = (text: string) => text.split('\n');
@@ -35,6 +42,8 @@ export function AiSettingsTab({
   const [agents, setAgents] = useState<Record<AiAgent, AiAgentInfo> | null>(null);
   const [codexModels, setCodexModels] = useState<CodexModelInfo[] | null>(null);
   const [loadingCodex, setLoadingCodex] = useState(false);
+  const [agyModels, setAgyModels] = useState<AgyModelInfo[] | null>(null);
+  const [loadingAgy, setLoadingAgy] = useState(false);
   const [series, setSeries] = useState('opus');
   const [major, setMajor] = useState('');
   const [minor, setMinor] = useState('');
@@ -65,6 +74,17 @@ export function AiSettingsTab({
     }
   };
 
+  const fetchAgyModels = async () => {
+    setLoadingAgy(true);
+    try {
+      setAgyModels((await api.aiAgyModels()).models);
+    } catch (e) {
+      toastError(e);
+    } finally {
+      setLoadingAgy(false);
+    }
+  };
+
   // {系列}-{メジャー}-{マイナー}。メジャー・マイナーは入力したときだけ付ける
   const s = series.trim().toLowerCase();
   const claudeName = s
@@ -86,6 +106,7 @@ export function AiSettingsTab({
   };
 
   const codexListed = draft.aiModels.codex.map((m) => m.trim());
+  const agyListed = draft.aiModels.agy.map((m) => m.trim());
 
   return (
     <div className={cx('ai-settings')}>
@@ -229,6 +250,63 @@ export function AiSettingsTab({
             モデル名が CLI に認識されない場合は、最新のモデル名を Anthropic の公式ドキュメント等で確認してください。
           </span>
         </p>
+      </div>
+
+      <div className={cx('settings-subtitle')}>Antigravity (agy)</div>
+      <div className={cx('settings-row')}>
+        <span className={cx('settings-label')}>コマンド</span>
+        {status('agy')}
+      </div>
+      <div className={cx('settings-row')}>
+        <span className={cx('settings-label')}>権限モード (既定)</span>
+        <select
+          value={draft.aiAgyPermission}
+          onChange={(e) => patch({ aiAgyPermission: e.target.value as AppSettings['aiAgyPermission'] })}
+        >
+          {AGY_PERMISSIONS.map((v) => (
+            <option key={v} value={v}>
+              {permissionLabel('agy', v)}
+            </option>
+          ))}
+        </select>
+      </div>
+      <div className={cx('ai-models')}>
+        <span className={cx('settings-label')}>モデル</span>
+        <textarea
+          className={cx('dialog-input ai-models-text')}
+          rows={5}
+          spellCheck={false}
+          placeholder={'gemini-4-neon-high\ngemini-4-carbon-medium'}
+          value={draft.aiModels.agy.join('\n')}
+          onChange={(e) => setModels('agy', toLines(e.target.value))}
+        />
+      </div>
+      <div className={cx('ai-support')}>
+        <button className={cx('btn')} disabled={loadingAgy || agents?.agy.available === false} onClick={() => void fetchAgyModels()}>
+          {loadingAgy ? '取得中…' : 'agy models から取得'}
+        </button>
+        {agyModels && (
+          <>
+            <span className={cx('settings-hint')}>クリックで一覧に追加します</span>
+            <div className={cx('ai-chips')}>
+              {agyModels.map((m) => {
+                const added = agyListed.includes(m.slug);
+                return (
+                  <button
+                    key={m.slug}
+                    className={cx(`ai-chip${added ? ' added' : ''}`)}
+                    title={m.displayName}
+                    disabled={added}
+                    onClick={() => addModel('agy', m.slug)}
+                  >
+                    {added ? '✓ ' : '+ '}
+                    {m.slug}
+                  </button>
+                );
+              })}
+            </div>
+          </>
+        )}
       </div>
     </div>
   );

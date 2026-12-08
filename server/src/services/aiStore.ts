@@ -1,7 +1,7 @@
 import { db } from './stateStore.js';
 
 /**
- * AI チャット (Codex / Claude の CLI との対話) の保存先。
+ * AI チャット (Codex / Claude / Antigravity の CLI との対話) の保存先。
  * - ai_boxes: 会話の Box。名前・ベースフォルダと、AI ごとに「続ける」対象の会話 (sessions)、
  *   送信欄の選択 (prefs: AI・AI ごとのモデル / effort / 権限。Box を開いたときに復元する) を持つ
  * - ai_turns: 依頼 1 回分 (人間の依頼 + AI の出力)。出力は表示用に整えた項目 (AiItem) の配列で持つ
@@ -31,7 +31,7 @@ CREATE TABLE IF NOT EXISTS ai_turns (
   mode TEXT NOT NULL,                   -- new / continue
   model TEXT NOT NULL DEFAULT '',       -- 空 = CLI の既定
   effort TEXT NOT NULL DEFAULT '',      -- 空 = CLI の既定
-  permission TEXT NOT NULL DEFAULT '',  -- Codex のサンドボックス / Claude の権限モード
+  permission TEXT NOT NULL DEFAULT '',  -- Codex のサンドボックス / Claude・Antigravity の権限モード
   prompt TEXT NOT NULL,
   cwd TEXT NOT NULL,
   items TEXT NOT NULL DEFAULT '[]',     -- AiItem[] (JSON)
@@ -65,11 +65,11 @@ db.prepare(
    WHERE status = 'running'`,
 ).run(new Date().toISOString());
 
-export type AiAgent = 'codex' | 'claude';
-export const AI_AGENTS: AiAgent[] = ['codex', 'claude'];
+export type AiAgent = 'codex' | 'claude' | 'agy';
+export const AI_AGENTS: AiAgent[] = ['codex', 'claude', 'agy'];
 
 export function isAiAgent(v: unknown): v is AiAgent {
-  return v === 'codex' || v === 'claude';
+  return v === 'codex' || v === 'claude' || v === 'agy';
 }
 
 /** 「続ける」の対象 (AI ごとに最後の会話)。sessionId は CLI から受け取るまで null */
@@ -125,7 +125,7 @@ export interface AiTurn {
   mode: 'new' | 'continue';
   model: string;
   effort: string;
-  /** Codex のサンドボックス / Claude の権限モード (実行時の値) */
+  /** Codex のサンドボックス / Claude・Antigravity の権限モード (実行時の値) */
   permission: string;
   prompt: string;
   cwd: string;
@@ -179,13 +179,29 @@ function parseJson<T>(s: string, fallback: T): T {
   }
 }
 
+function normalizePrefs(raw: AiBoxPrefs | null): AiBoxPrefs | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const perAgent = (x: unknown): Record<AiAgent, string> => {
+    const o = (x && typeof x === 'object' ? x : {}) as Record<string, unknown>;
+    const r = {} as Record<AiAgent, string>;
+    for (const a of AI_AGENTS) r[a] = typeof o[a] === 'string' ? o[a] : '';
+    return r;
+  };
+  return {
+    agent: isAiAgent(raw.agent) ? raw.agent : 'codex',
+    model: perAgent(raw.model),
+    effort: perAgent(raw.effort),
+    permission: perAgent(raw.permission),
+  };
+}
+
 function toBox(r: BoxRow): AiBox {
   return {
     id: r.id,
     name: r.name,
     cwd: r.cwd,
     sessions: parseJson(r.sessions, {}),
-    prefs: r.prefs ? parseJson(r.prefs, null) : null,
+    prefs: r.prefs ? normalizePrefs(parseJson(r.prefs, null)) : null,
     createdAt: r.created_at,
     updatedAt: r.updated_at,
     lastActiveAt: r.last_active_at,
@@ -197,7 +213,7 @@ function toTurn(r: TurnRow): AiTurn {
     id: r.id,
     boxId: r.box_id,
     thread: r.thread,
-    agent: r.agent === 'claude' ? 'claude' : 'codex',
+    agent: isAiAgent(r.agent) ? r.agent : 'codex',
     mode: r.mode === 'continue' ? 'continue' : 'new',
     model: r.model,
     effort: r.effort,

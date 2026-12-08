@@ -25,7 +25,7 @@ import { createCssModuleClassNames } from '../../lib/cssModule';
 
 const cx = createCssModuleClassNames(styles);
 
-const AGENTS: AiAgent[] = ['codex', 'claude'];
+const AGENTS: AiAgent[] = ['codex', 'claude', 'agy'];
 
 /** 境界のドラッグで送信欄の高さを変えるとき、入力欄 / 会話の部分に最低限残す高さ (px。CSS と合わせる) */
 const TEXTAREA_MIN_HEIGHT = 40;
@@ -466,7 +466,7 @@ function NewBoxForm() {
         </span>
       </label>
       <p className={cx('hint')}>
-        Codex / Claude はベースフォルダを作業フォルダとして動きます。Box の中ではどちらの AI も使えます。
+        Codex / Claude / Antigravity はベースフォルダを作業フォルダとして動きます。Box の中ではどの AI も使えます。
       </p>
       <div className={cx('buttons')}>
         <button className={cx('btn primary')} disabled={busy || !cwd.trim()} onClick={() => void create()}>
@@ -807,14 +807,14 @@ function Composer({ box }: { box: AiBox }) {
   };
 
   /**
-   * スキルを依頼に入れる。Claude は /名前 を依頼の先頭に書く (先頭にあるスキルは置き換える)。
+   * スキルを依頼に入れる。Claude / Antigravity は /名前 を依頼の先頭に書く (先頭にあるスキルは置き換える)。
    * Codex は $名前 を依頼のどこに書いてもよいので、カーソルの位置に入れる
    */
   const insertSkill = (name: string) => {
     const el = textRef.current;
     let next: string;
     let caret: number;
-    if (agent === 'claude') {
+    if (agent === 'claude' || agent === 'agy') {
       const head = `/${name} `;
       next = head + draft.replace(/^\/\S*\s*/, '');
       caret = head.length;
@@ -848,7 +848,7 @@ function Composer({ box }: { box: AiBox }) {
     >
       {noneAvailable && (
         <div className={cx('composer-warn')}>
-          codex / claude のどちらも PATH に見つかりません。インストールして PATH を通してから
+          codex / claude / agy のいずれも PATH に見つかりません。インストールして PATH を通してから
           <button className={cx('link-btn')} onClick={() => void useAiChat.getState().refreshAgents(true)}>
             再確認
           </button>
@@ -1072,7 +1072,7 @@ function SkillPicker({ box, agent, onPick }: { box: AiBox; agent: AiAgent; onPic
     <div ref={rootRef}>
       <button
         className={cx('btn small')}
-        title={`${AI_LABELS[agent]} のスキルを依頼に入れる (${agent === 'claude' ? '/' : '$'}スキル名)`}
+        title={`${AI_LABELS[agent]} のスキルを依頼に入れる (${agent === 'codex' ? '$' : '/'}スキル名)`}
         aria-haspopup="listbox"
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}

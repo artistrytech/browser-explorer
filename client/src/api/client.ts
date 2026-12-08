@@ -1,4 +1,5 @@
 import type {
+  AgyModelInfo,
   AiAgent,
   AiAgentsResult,
   AiBox,
@@ -250,6 +251,7 @@ export const api = {
   // --- AI チャット ---
   aiAgents: (refresh = false) => get<AiAgentsResult>(`/api/ai/agents${refresh ? '?refresh=1' : ''}`),
   aiCodexModels: () => get<{ models: CodexModelInfo[] }>('/api/ai/codex-models'),
+  aiAgyModels: () => get<{ models: AgyModelInfo[] }>('/api/ai/agy-models'),
   aiBoxes: () => get<{ boxes: AiBox[] }>('/api/ai/boxes'),
   /** Box のベースフォルダで agent が使えるスキル */
   aiSkills: (boxId: number, agent: AiAgent) =>

@@ -26,6 +26,7 @@ import {
   cancelTurn,
   detectAgents,
   isBoxRunning,
+  listAgyModels,
   listCodexModels,
   runTurn,
 } from '../services/aiRunner.js';
@@ -33,7 +34,7 @@ import { listSkills } from '../services/aiSkills.js';
 import { broadcastEvent } from '../ws/watcher.js';
 
 /**
- * AI チャット (Codex / Claude の CLI との対話)。
+ * AI チャット (Codex / Claude / Antigravity の CLI との対話)。
  * 会話の Box の管理と、依頼の実行 (結果は WS の ai:turn で届く)。
  */
 export const aiRouter = Router();
@@ -96,10 +97,10 @@ function withRunning(box: AiBox) {
 /** 設定画面で決めた権限の既定値 (依頼で未指定のときに使う) */
 function defaultPermissions() {
   const cfg = getAppConfig();
-  return { codex: cfg.aiCodexSandbox, claude: cfg.aiClaudePermission };
+  return { codex: cfg.aiCodexSandbox, claude: cfg.aiClaudePermission, agy: cfg.aiAgyPermission };
 }
 
-/** codex / claude の有無と、選べるモデル・effort・権限の一覧 */
+/** codex / claude / agy の有無と、選べるモデル・effort・権限の一覧 */
 aiRouter.get('/agents', async (req, res) => {
   const agents = await detectAgents(req.query.refresh === '1');
   res.json({
@@ -114,6 +115,11 @@ aiRouter.get('/agents', async (req, res) => {
 /** codex debug models のモデル一覧 (設定画面の入力サポート) */
 aiRouter.get('/codex-models', async (_req, res) => {
   res.json({ models: await listCodexModels() });
+});
+
+/** agy models のモデル一覧 (設定画面の入力サポート) */
+aiRouter.get('/agy-models', async (_req, res) => {
+  res.json({ models: await listAgyModels() });
 });
 
 aiRouter.get('/boxes', (_req, res) => {

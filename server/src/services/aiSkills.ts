@@ -8,6 +8,7 @@ import type { AiAgent } from './aiStore.js';
  * AI チャットの送信欄で選べるスキルの一覧。CLI と同じ場所の SKILL.md を探す。
  * - Claude: <フォルダ>/.claude/skills, ~/.claude/skills (CLAUDE_CONFIG_DIR) と、同じ場所の commands/*.md
  * - Codex: <フォルダ>/.agents/skills, <フォルダ>/.codex/skills, ~/.agents/skills, ~/.codex/skills (CODEX_HOME。.system を含む)
+ * - Antigravity: <フォルダ>/.agents/skills, <フォルダ>/.agent/skills, ~/.gemini/antigravity/skills, ~/.gemini/config/skills, ~/.agents/skills, ~/.gemini/antigravity/builtin/skills
  * <フォルダ> はベースフォルダからリポジトリのルートまで (リポジトリ外はベースフォルダだけ)
  */
 
@@ -103,6 +104,15 @@ export async function listSkills(agent: AiAgent, cwd: string): Promise<AiSkill[]
     }
     groups.push(scanSkills(path.join(userDir, 'skills'), 'user'));
     groups.push(scanCommands(path.join(userDir, 'commands'), 'user'));
+  } else if (agent === 'agy') {
+    for (const d of projectDirs(cwd)) {
+      groups.push(scanSkills(path.join(d, '.agents', 'skills'), 'project'));
+      groups.push(scanSkills(path.join(d, '.agent', 'skills'), 'project'));
+    }
+    groups.push(scanSkills(path.join(home, '.gemini', 'antigravity', 'skills'), 'user'));
+    groups.push(scanSkills(path.join(home, '.gemini', 'config', 'skills'), 'user'));
+    groups.push(scanSkills(path.join(home, '.agents', 'skills'), 'user'));
+    groups.push(scanSkills(path.join(home, '.gemini', 'antigravity', 'builtin', 'skills'), 'system'));
   } else {
     const codexHome = process.env.CODEX_HOME || path.join(home, '.codex');
     for (const d of projectDirs(cwd)) {

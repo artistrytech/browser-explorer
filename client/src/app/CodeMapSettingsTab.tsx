@@ -195,7 +195,7 @@ export function CodeMapSettingsTab({
       <p className={cx('settings-hint')}>
         エディタの右クリック →「参照マップを表示」(Shift+Alt+H) で使う言語サーバ (LSP) です。
         ファイルの拡張子で、上から順に最初に当てはまる有効なものを使います。
-        言語サーバが無い言語は、参照マップのタブから AI (Claude / Codex) で作れます。
+        言語サーバが無い言語は、参照マップのタブから AI (Claude / Codex / Antigravity) で作れます。
       </p>
       {servers.length === 0 && <p className={cx('settings-empty')}>言語サーバがありません。</p>}
       {servers.map((def, i) => {

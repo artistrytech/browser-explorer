@@ -9,11 +9,11 @@ import { tabSession } from '../../lib/appTabs';
 import type { AiAgent, AiAgentsResult, AiBox, AiBoxPrefs, AiTurn } from '../../types';
 
 /**
- * AI チャット (Codex / Claude) の状態。Box と会話はサーバの DB にあり、
+ * AI チャット (Codex / Claude / Antigravity) の状態。Box と会話はサーバの DB にあり、
  * 実行中の出力は WS (ai:turn / ai:boxes) で全タブへ届く。
  */
 
-export const AI_LABELS: Record<AiAgent, string> = { codex: 'Codex', claude: 'Claude' };
+export const AI_LABELS: Record<AiAgent, string> = { codex: 'Codex', claude: 'Claude', agy: 'Antigravity' };
 
 /**
  * 送信欄の選択 (AI・AI ごとのモデル / effort / 権限)。空 = 既定。
@@ -26,14 +26,14 @@ const PREFS_KEY = 'aichat:composer';
 const BOX_KEY = 'aichat:box';
 
 function loadPrefs(): ComposerPrefs {
-  const none = { codex: '', claude: '' };
+  const none = { codex: '', claude: '', agy: '' };
   const fallback: ComposerPrefs = { agent: 'codex', model: none, effort: none, permission: none };
   try {
     const raw = localStorage.getItem(PREFS_KEY);
     if (!raw) return fallback;
     const p = JSON.parse(raw) as Partial<ComposerPrefs>;
     return {
-      agent: p.agent === 'claude' ? 'claude' : 'codex',
+      agent: p.agent === 'claude' || p.agent === 'agy' ? p.agent : 'codex',
       model: { ...fallback.model, ...p.model },
       effort: { ...fallback.effort, ...p.effort },
       permission: { ...fallback.permission, ...p.permission },

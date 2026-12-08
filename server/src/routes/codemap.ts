@@ -1,4 +1,5 @@
 import { Router, type Response } from 'express';
+import { isAiAgent } from '../services/aiStore.js';
 import { aiExpand, aiPrepare, type AiRelation } from '../services/codeMapAi.js';
 import { norm } from '../services/fsService.js';
 import { LSP_PRESETS } from '../services/lspPresets.js';
@@ -101,7 +102,7 @@ codeMapRouter.post('/expand', async (req, res) => {
  */
 codeMapRouter.post('/ai', async (req, res) => {
   const body = (req.body ?? {}) as Record<string, unknown>;
-  const agent = body.agent === 'codex' ? 'codex' : 'claude';
+  const agent = isAiAgent(body.agent) ? body.agent : 'claude';
   const signal = abortOnClose(res);
   if (body.item) {
     const item = reqItem(body.item);

@@ -220,7 +220,7 @@ function buildCommands(inRepo: boolean, currentBranch: string | null): PaletteIt
         useCommitDraft.getState().requestFocus();
       },
     },
-    { key: 'ai', label: 'AI チャット', detail: 'AI Chat: Codex / Claude', run: openAiChat },
+    { key: 'ai', label: 'AI チャット', detail: 'AI Chat: Codex / Claude / Antigravity', run: openAiChat },
     {
       key: 'sidebar.toggle',
       label: '左パネルの表示 / 非表示',

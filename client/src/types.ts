@@ -293,6 +293,8 @@ export interface AppSettings {
   aiCodexSandbox: 'read-only' | 'workspace-write' | 'danger-full-access';
   /** Claude の権限モード (claude -p の --permission-mode) */
   aiClaudePermission: 'acceptEdits' | 'auto' | 'plan' | 'dontAsk' | 'manual' | 'bypassPermissions';
+  /** Antigravity CLI の権限モード (agy の --mode / --sandbox / --dangerously-skip-permissions) */
+  aiAgyPermission: 'accept-edits' | 'auto' | 'plan' | 'sandbox' | 'bypassPermissions';
   /** アプリ内のターミナルで開くシェル (TerminalShell.id) */
   terminalShell: string;
   /** コードマップに使う言語サーバ */
@@ -326,7 +328,7 @@ export interface TerminalListResult {
 
 // --- AI チャット (server/services/aiStore.ts / aiRunner.ts) ---
 
-export type AiAgent = 'codex' | 'claude';
+export type AiAgent = 'codex' | 'claude' | 'agy';
 
 export interface AiAgentInfo {
   available: boolean;
@@ -415,6 +417,11 @@ export interface CodexModelInfo {
   displayName: string;
   hidden: boolean;
   efforts: string[];
+}
+
+export interface AgyModelInfo {
+  slug: string;
+  displayName: string;
 }
 
 // --- アプリログ (server/services/logger.ts) ---

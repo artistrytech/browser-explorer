@@ -41,11 +41,13 @@ export interface AppConfig {
   /** アプリログ (data/logs.db) の保存日数。これより古い行は定期的に削除する */
   logRetentionDays: number;
   /** AI チャットで選べるモデル名 (AI ごと。設定画面のテキストエリアで 1 行 1 つ) */
-  aiModels: Record<'codex' | 'claude', string[]>;
+  aiModels: Record<'codex' | 'claude' | 'agy', string[]>;
   /** Codex のサンドボックス (codex exec の sandbox_mode) */
   aiCodexSandbox: AiCodexSandbox;
   /** Claude の権限モード (claude -p の --permission-mode) */
   aiClaudePermission: AiClaudePermission;
+  /** Antigravity CLI の権限モード (agy の --mode / --sandbox / --dangerously-skip-permissions) */
+  aiAgyPermission: AiAgyPermission;
   /** アプリ内のターミナルで「＋」から開くシェル (services/terminal.ts の検出結果の id) */
   terminalShell: string;
   /** コードマップに使う言語サーバ (未設定はプリセット。services/lspPresets.ts) */
@@ -56,6 +58,8 @@ export const AI_CODEX_SANDBOXES = ['read-only', 'workspace-write', 'danger-full-
 export type AiCodexSandbox = (typeof AI_CODEX_SANDBOXES)[number];
 export const AI_CLAUDE_PERMISSIONS = ['acceptEdits', 'auto', 'plan', 'dontAsk', 'manual', 'bypassPermissions'] as const;
 export type AiClaudePermission = (typeof AI_CLAUDE_PERMISSIONS)[number];
+export const AI_AGY_PERMISSIONS = ['accept-edits', 'auto', 'plan', 'sandbox', 'bypassPermissions'] as const;
+export type AiAgyPermission = (typeof AI_AGY_PERMISSIONS)[number];
 
 export const DEFAULT_LOG_RETENTION_DAYS = 30;
 export const MAX_LOG_RETENTION_DAYS = 3650;
@@ -153,9 +157,9 @@ export function getLogRetentionDays(): number {
 /** モデル名として受け付ける文字 (CLI の引数にそのまま渡すため、空白や記号は通さない) */
 export const AI_MODEL_RE = /^[A-Za-z0-9][\w.\-:/@\[\]]*$/;
 
-function getAiModels(): Record<'codex' | 'claude', string[]> {
-  const v = readSetting<Partial<Record<'codex' | 'claude', string[]>>>('aiModels') ?? {};
-  return { codex: v.codex ?? [], claude: v.claude ?? [] };
+function getAiModels(): Record<'codex' | 'claude' | 'agy', string[]> {
+  const v = readSetting<Partial<Record<'codex' | 'claude' | 'agy', string[]>>>('aiModels') ?? {};
+  return { codex: v.codex ?? [], claude: v.claude ?? [], agy: v.agy ?? [] };
 }
 
 /** 1 行 1 つのモデル名を正規化する (前後の空白・空行・重複・使えない文字を含む行を除く) */
@@ -177,6 +181,7 @@ export function getAppConfig(): AppConfig {
     aiModels: getAiModels(),
     aiCodexSandbox: readSetting<AiCodexSandbox>('aiCodexSandbox') ?? 'workspace-write',
     aiClaudePermission: readSetting<AiClaudePermission>('aiClaudePermission') ?? 'acceptEdits',
+    aiAgyPermission: readSetting<AiAgyPermission>('aiAgyPermission') ?? 'accept-edits',
     terminalShell: readSetting<string>('terminalShell') ?? DEFAULT_SHELL_ID,
     lspServers: readSetting<LspServerDef[]>('lspServers') ?? defaultLspServers(),
   };
@@ -245,13 +250,20 @@ export function saveAppConfig(partial: Partial<Record<AppConfigKey, unknown>>): 
     }
     if (partial.aiModels !== undefined && partial.aiModels && typeof partial.aiModels === 'object') {
       const src = partial.aiModels as Record<string, unknown>;
-      writeSetting('aiModels', { codex: sanitizeModels(src.codex), claude: sanitizeModels(src.claude) });
+      writeSetting('aiModels', {
+        codex: sanitizeModels(src.codex),
+        claude: sanitizeModels(src.claude),
+        agy: sanitizeModels(src.agy),
+      });
     }
     if (AI_CODEX_SANDBOXES.includes(partial.aiCodexSandbox as AiCodexSandbox)) {
       writeSetting('aiCodexSandbox', partial.aiCodexSandbox);
     }
     if (AI_CLAUDE_PERMISSIONS.includes(partial.aiClaudePermission as AiClaudePermission)) {
       writeSetting('aiClaudePermission', partial.aiClaudePermission);
+    }
+    if (AI_AGY_PERMISSIONS.includes(partial.aiAgyPermission as AiAgyPermission)) {
+      writeSetting('aiAgyPermission', partial.aiAgyPermission);
     }
     if (typeof partial.terminalShell === 'string' && /^[\w.-]+$/.test(partial.terminalShell)) {
       writeSetting('terminalShell', partial.terminalShell);
