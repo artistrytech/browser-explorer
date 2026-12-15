@@ -133,6 +133,9 @@ export function SyncDialog() {
   const [remoteBranch, setRemoteBranch] = useState('');
   const [forceWithLease, setForceWithLease] = useState(false);
 
+  // --- Pull タブ ---
+  const [recurseSubmodules, setRecurseSubmodules] = useState(false);
+
   // --- Fetch タブ (Prune は既定で ON: 不要になった追跡ブランチを残さない) ---
   const [prune, setPrune] = useState(true);
 
@@ -232,6 +235,7 @@ export function SyncDialog() {
       setRemoteBranch('');
     }
     setForceWithLease(false);
+    setRecurseSubmodules(false);
     setPrune(true);
     setPhase('idle');
     setFetchError('');
@@ -299,7 +303,7 @@ export function SyncDialog() {
     tab === 'push'
       ? buildPushCommands()
       : tab === 'pull'
-        ? [['pull']]
+        ? [['pull', ...(recurseSubmodules ? ['--recurse-submodules'] : [])]]
         : tab === 'fetch'
           ? [['fetch', ...(prune ? ['--prune'] : [])]]
           : tab === 'bulk' && phase === 'ready'
@@ -397,6 +401,14 @@ export function SyncDialog() {
                 {branch || '(不明)'}
                 {tracking ? ` ← ${tracking}` : ' (追跡先なし)'}
               </div>
+              <label className={cx('sync-row')}>
+                <input
+                  type="checkbox"
+                  checked={recurseSubmodules}
+                  onChange={(e) => setRecurseSubmodules(e.target.checked)}
+                />
+                <span>サブモジュールも取得・チェックアウトする (--recurse-submodules)</span>
+              </label>
             </div>
           )}
 
