@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { api } from '../../api/client';
+import { ApiError, api } from '../../api/client';
 import { onWsEvent } from '../../api/ws';
 import { confirmDialog } from '../../stores/dialog';
 import { useExplorer } from '../../stores/explorer';
@@ -183,6 +183,52 @@ function latestBoxFor(boxes: AiBox[], cwd: string, repoRoot: string | null): AiB
   return best?.box ?? null;
 }
 
+/** 書きかけの依頼を保存するまでの待ち時間 (ms。入力が止まってから保存する) */
+const DRAFT_SAVE_DELAY = 800;
+/** keepalive で送れる本文の大きさの目安 (bytes。ブラウザの上限は 64KiB) */
+const KEEPALIVE_MAX_BYTES = 60_000;
+/** 保存待ちの書きかけの依頼 (Box ID → 入力) */
+const pendingDrafts = new Map<number, string>();
+let draftTimer: ReturnType<typeof setTimeout> | null = null;
+/** Box ごとの保存の順番待ち (前の保存の後に次を送り、古い入力で上書きされないようにする) */
+const draftSaving = new Map<number, Promise<unknown>>();
+
+function scheduleDraftSave(boxId: number, text: string): void {
+  pendingDrafts.set(boxId, text);
+  if (draftTimer) clearTimeout(draftTimer);
+  draftTimer = setTimeout(() => flushDrafts(false), DRAFT_SAVE_DELAY);
+}
+
+/**
+ * 保存待ちの書きかけの依頼をサーバの DB に保存する。
+ * unloading はページを閉じる直前の保存 (keepalive で送り、ページが閉じても送信を続ける)
+ */
+function flushDrafts(unloading: boolean): void {
+  if (draftTimer) clearTimeout(draftTimer);
+  draftTimer = null;
+  for (const [boxId, text] of pendingDrafts) {
+    if (unloading) {
+      const keepalive = new TextEncoder().encode(JSON.stringify({ text })).length <= KEEPALIVE_MAX_BYTES;
+      api.aiSaveDraft(boxId, text, keepalive).catch(() => {
+        /* 閉じる直前の保存は失敗しても知らせようがない */
+      });
+      continue;
+    }
+    const save = (draftSaving.get(boxId) ?? Promise.resolve())
+      .then(() => api.aiSaveDraft(boxId, text))
+      .catch((e: unknown) => {
+        // 保存待ちの間に Box が削除された
+        if (e instanceof ApiError && e.status === 404) return;
+        toastError(e);
+      });
+    draftSaving.set(boxId, save);
+    void save.then(() => {
+      if (draftSaving.get(boxId) === save) draftSaving.delete(boxId);
+    });
+  }
+  pendingDrafts.clear();
+}
+
 /** 1 回に読み込む会話の件数 (古いものは「さらに読み込む」で遡る) */
 export const TURNS_PAGE_SIZE = 10;
 
@@ -236,7 +282,10 @@ interface AiChatStore {
   hasMore: Record<number, boolean>;
   /** AI の出力を明示的に開閉した状態 (ターン ID → 折り畳むか)。無ければ isTurnCollapsed の既定 */
   collapsed: Record<number, boolean>;
-  /** 送信欄の入力 (Box ごと。送信するまで保持) */
+  /**
+   * 送信欄の入力 (Box ごと。送信するまで保持)。書きかけの依頼はサーバの DB にも保存し、
+   * リロード後に Box を開いたときに復元する
+   */
   drafts: Record<number, string>;
   /** 最後に使った送信欄の選択 (選択を保存していない Box の初期値) */
   prefs: ComposerPrefs;
@@ -265,6 +314,7 @@ interface AiChatStore {
   removeTurns: (boxId: number, ids: number[], older: boolean) => void;
   /** 開閉の状態を既定 (最新以外を折り畳む) に戻す */
   resetCollapsed: (boxId: number) => void;
+  /** 送信欄の入力を変える (少し待ってからサーバの DB にも保存する) */
   setDraft: (id: number, text: string) => void;
   /** Box の送信欄の選択を変えて保存する (最後に使った選択としても覚える) */
   setBoxPrefs: (box: AiBox, patch: Partial<ComposerPrefs>) => void;
@@ -352,9 +402,14 @@ export const useAiChat = create<AiChatStore>((set, get) => ({
 
   loadTurns: async (id) => {
     try {
-      const { box, turns, hasMore } = await api.aiBox(id, { limit: TURNS_PAGE_SIZE });
+      const { box, turns, hasMore, draft } = await api.aiBox(id, { limit: TURNS_PAGE_SIZE });
       get().resetCollapsed(id);
-      set((s) => ({ turns: { ...s.turns, [id]: turns }, hasMore: { ...s.hasMore, [id]: hasMore } }));
+      set((s) => ({
+        turns: { ...s.turns, [id]: turns },
+        hasMore: { ...s.hasMore, [id]: hasMore },
+        // 保存した書きかけの依頼を復元する (このページで入力済みなら、その入力を優先する)
+        ...(s.drafts[id] === undefined ? { drafts: { ...s.drafts, [id]: draft } } : {}),
+      }));
       get().applyBox(box);
     } catch (e) {
       toastError(e);
@@ -396,7 +451,11 @@ export const useAiChat = create<AiChatStore>((set, get) => ({
       return { collapsed: next };
     }),
 
-  setDraft: (id, text) => set((s) => ({ drafts: { ...s.drafts, [id]: text } })),
+  setDraft: (id, text) => {
+    if (get().drafts[id] === text) return;
+    set((s) => ({ drafts: { ...s.drafts, [id]: text } }));
+    scheduleDraftSave(id, text);
+  },
 
   setBoxPrefs: (box, patch) => {
     const prefs = { ...(box.prefs ?? get().prefs), ...patch };
@@ -452,6 +511,11 @@ function subscribe(): void {
   });
   onWsEvent('ai:boxes', () => {
     if (useAiChat.getState().boxesLoaded) void useAiChat.getState().loadBoxes();
+  });
+  // リロード・タブを閉じる直前と、タブが裏に回ったときは、保存待ちの書きかけの依頼をすぐ保存する
+  window.addEventListener('pagehide', () => flushDrafts(true));
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') flushDrafts(true);
   });
 }
 

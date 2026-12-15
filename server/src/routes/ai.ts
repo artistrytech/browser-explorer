@@ -8,10 +8,12 @@ import {
   deleteBox,
   deleteTurns,
   getBox,
+  getDraft,
   getTurn,
   isAiAgent,
   listBoxes,
   listTurns,
+  saveDraft,
   startTurn,
   threadSessionId,
   updateBox,
@@ -136,7 +138,10 @@ aiRouter.post('/boxes', async (req, res) => {
 /** 1 回に返す会話の件数の上限 (古いものは「さらに読み込む」で before を付けて取りに来る) */
 const MAX_TURNS_PAGE = 100;
 
-/** Box と、その会話 (新しい方から limit 件。before より古いものに限ることもできる) */
+/**
+ * Box と、その会話 (新しい方から limit 件。before より古いものに限ることもできる)。
+ * draft は送信欄の書きかけの依頼 (送信欄へ復元する)
+ */
 aiRouter.get('/boxes/:id', (req, res) => {
   const box = mustGetBox(req.params.id);
   const n = Number(req.query.limit);
@@ -144,7 +149,21 @@ aiRouter.get('/boxes/:id', (req, res) => {
   const b = Number(req.query.before);
   const before = Number.isInteger(b) && b > 0 ? b : undefined;
   const { turns, hasMore } = listTurns(box.id, { limit, before });
-  res.json({ box: withRunning(box), turns, hasMore });
+  res.json({ box: withRunning(box), turns, hasMore, draft: getDraft(box.id) });
+});
+
+/** 書きかけの依頼の長さの上限 (文字数) */
+const MAX_DRAFT_LENGTH = 200_000;
+
+/**
+ * 送信欄の書きかけの依頼を保存する (空文字なら消す)。入力中に繰り返し呼ばれるため、他のタブへは知らせない
+ */
+aiRouter.put('/boxes/:id/draft', (req, res) => {
+  const box = mustGetBox(req.params.id);
+  const { text } = (req.body ?? {}) as { text?: unknown };
+  if (typeof text !== 'string') badRequest('text is required');
+  saveDraft(box.id, text.slice(0, MAX_DRAFT_LENGTH));
+  res.json({ ok: true });
 });
 
 /** Box のベースフォルダで agent が使えるスキル (送信欄のスキルの選択用) */

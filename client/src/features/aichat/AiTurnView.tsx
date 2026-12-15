@@ -5,7 +5,7 @@ import { copyText } from '../../lib/clipboard';
 import { openLocalLink, parseLocalLink } from './aiLinks';
 import { useContextMenu } from '../../components/ContextMenu';
 import { useToast, toastError } from '../../stores/toast';
-import type { AiItem, AiTurn } from '../../types';
+import type { AiBox, AiItem, AiTurn } from '../../types';
 import { AI_LABELS, continuableThreads, deleteTurn, useAiChat } from './aiChatStore';
 import { permissionLabel } from './aiPermissions';
 import styles from './AiChat.module.scss';
@@ -155,6 +155,41 @@ function answerText(t: AiTurn): string {
     .join('\n\n');
 }
 
+/** turn の会話を送信欄から続けられるか */
+function canContinueTurn(box: AiBox | undefined, turns: AiTurn[] | undefined, turn: AiTurn): boolean {
+  return !!box && continuableThreads(box, turns, turn.agent).includes(turn.thread);
+}
+
+/**
+ * AI の出力の末尾のフッタ。「コメント」で送信欄にこの会話の継続を選び、続けて依頼を書けるようにする
+ * (会話のメニューの「この会話を継続」と同じ)
+ */
+function AiFooter({ turn }: { turn: AiTurn }) {
+  const canContinue = useAiChat((s) =>
+    canContinueTurn(
+      s.boxes.find((b) => b.id === turn.boxId),
+      s.turns[turn.boxId],
+      turn,
+    ),
+  );
+  return (
+    <div className={cx('ai-footer')}>
+      <button
+        className={cx('btn small')}
+        disabled={!canContinue}
+        title={
+          canContinue
+            ? `${AI_LABELS[turn.agent]} の会話 #${turn.thread} の続きとして依頼を書く`
+            : 'この会話は継続できません (ベースフォルダの変更前の会話・セッション ID を受け取れなかった会話等)'
+        }
+        onClick={() => useAiChat.getState().requestContinue(turn)}
+      >
+        💬 コメント
+      </button>
+    </div>
+  );
+}
+
 export const AiTurnView = memo(function AiTurnView({
   turn,
   collapsed,
@@ -182,9 +217,11 @@ export const AiTurnView = memo(function AiTurnView({
     e.stopPropagation();
     const running = turn.status === 'running';
     const { boxes, turns } = useAiChat.getState();
-    const box = boxes.find((b) => b.id === turn.boxId);
-    const canContinue =
-      !!box && continuableThreads(box, turns[turn.boxId], turn.agent).includes(turn.thread);
+    const canContinue = canContinueTurn(
+      boxes.find((b) => b.id === turn.boxId),
+      turns[turn.boxId],
+      turn,
+    );
     useContextMenu.getState().open(e.clientX, e.clientY, [
       {
         label: `この会話を継続 (#${turn.thread})`,
@@ -255,6 +292,7 @@ export const AiTurnView = memo(function AiTurnView({
             )}
             {turn.error && <div className={cx('ai-error')}>{turn.error}</div>}
             {turn.usage && <div className={cx('ai-usage')}>{turn.usage}</div>}
+            {turn.status !== 'running' && <AiFooter turn={turn} />}
           </div>
         )}
       </div>

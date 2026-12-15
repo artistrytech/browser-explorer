@@ -5,6 +5,7 @@ import { db } from './stateStore.js';
  * - ai_boxes: 会話の Box。名前・ベースフォルダと、AI ごとに「続ける」対象の会話 (sessions)、
  *   送信欄の選択 (prefs: AI・AI ごとのモデル / effort / 権限。Box を開いたときに復元する) を持つ
  * - ai_turns: 依頼 1 回分 (人間の依頼 + AI の出力)。出力は表示用に整えた項目 (AiItem) の配列で持つ
+ * - ai_drafts: 送信欄の書きかけの依頼 (Box ごと)。リロードやブラウザの終了の後に送信欄へ復元する
  *
  * 会話 (thread) は Box 内の通し番号。「新しい会話」で採番し、「続ける」は同じ AI の最後の会話を引き継ぐ
  * (会話番号を指定すれば、それより前の会話も続けられる。続けた会話がその AI の「続ける」対象になる)。
@@ -43,6 +44,11 @@ CREATE TABLE IF NOT EXISTS ai_turns (
   finished_at TEXT
 );
 CREATE INDEX IF NOT EXISTS ai_turns_box ON ai_turns (box_id, id);
+CREATE TABLE IF NOT EXISTS ai_drafts (
+  box_id INTEGER PRIMARY KEY,
+  text TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
 `);
 
 // 権限 (permission) の列が無い旧スキーマに追加する
@@ -280,9 +286,28 @@ export function updateBox(
 export function deleteBox(id: number): void {
   const tx = db.transaction(() => {
     db.prepare('DELETE FROM ai_turns WHERE box_id = ?').run(id);
+    db.prepare('DELETE FROM ai_drafts WHERE box_id = ?').run(id);
     db.prepare('DELETE FROM ai_boxes WHERE id = ?').run(id);
   });
   tx();
+}
+
+/** 送信欄の書きかけの依頼 (無ければ空文字) */
+export function getDraft(boxId: number): string {
+  const row = db.prepare('SELECT text FROM ai_drafts WHERE box_id = ?').get(boxId) as { text: string } | undefined;
+  return row?.text ?? '';
+}
+
+/** 送信欄の書きかけの依頼を保存する (空文字なら消す) */
+export function saveDraft(boxId: number, text: string): void {
+  if (!text) {
+    db.prepare('DELETE FROM ai_drafts WHERE box_id = ?').run(boxId);
+    return;
+  }
+  db.prepare(
+    `INSERT INTO ai_drafts (box_id, text, updated_at) VALUES (?, ?, ?)
+     ON CONFLICT (box_id) DO UPDATE SET text = excluded.text, updated_at = excluded.updated_at`,
+  ).run(boxId, text, new Date().toISOString());
 }
 
 /**

@@ -257,8 +257,9 @@ export const api = {
   aiSkills: (boxId: number, agent: AiAgent) =>
     get<{ skills: AiSkill[] }>(`/api/ai/boxes/${boxId}/skills?agent=${agent}`),
   /** Box と会話 (新しい方から limit 件。before を付けるとそれより古いもの) */
+  /** Box と会話 (draft は送信欄の書きかけの依頼) */
   aiBox: (id: number, opts: { limit?: number; before?: number } = {}) =>
-    get<{ box: AiBox; turns: AiTurn[]; hasMore: boolean }>(
+    get<{ box: AiBox; turns: AiTurn[]; hasMore: boolean; draft: string }>(
       `/api/ai/boxes/${id}?limit=${opts.limit ?? ''}${opts.before ? `&before=${opts.before}` : ''}`,
     ),
   /** 会話の削除 (older = それより古い会話もまとめて削除) */
@@ -267,6 +268,16 @@ export const api = {
   aiCreateBox: (name: string, cwd: string) => post<AiBox>('/api/ai/boxes', { name, cwd }),
   aiUpdateBox: (id: number, patch: { name?: string; cwd?: string; prefs?: AiBoxPrefs }) =>
     request<AiBox>(`/api/ai/boxes/${id}`, { method: 'PATCH', body: JSON.stringify(patch) }),
+  /**
+   * 送信欄の書きかけの依頼を保存する (空文字なら消す)。
+   * keepalive はページを閉じる直前の保存用 (ページが閉じても送信を続ける)
+   */
+  aiSaveDraft: (id: number, text: string, keepalive = false) =>
+    request<{ ok: true }>(`/api/ai/boxes/${id}/draft`, {
+      method: 'PUT',
+      body: JSON.stringify({ text }),
+      keepalive,
+    }),
   aiDeleteBox: (id: number) => del<{ ok: true }>(`/api/ai/boxes/${id}`, {}),
   aiSend: (
     id: number,
