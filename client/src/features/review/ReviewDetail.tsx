@@ -4,8 +4,11 @@ import { api } from '../../api/client';
 import { confirmDialog, promptDialog } from '../../stores/dialog';
 import { useGit } from '../../stores/git';
 import { isLiveReview, unresolvedByPath, useReview } from '../../stores/review';
-import { reviewFileFromUrl, WORKTREE_REVIEW_ID } from '../../stores/ui';
+import { reviewFileFromUrl, useUi, WORKTREE_REVIEW_ID } from '../../stores/ui';
 import { toastError, useToast } from '../../stores/toast';
+import { useContextMenu, type MenuItem } from '../../components/ContextMenu';
+import { copyPathItems } from '../../lib/copyPath';
+import { dirOpenMenuItems, fileOpenMenuItems, pruneMenuItems } from '../../lib/openMenu';
 import {
   loadReviewDiffScroll,
   loadReviewView,
@@ -79,6 +82,7 @@ export function ReviewDetail({ id }: { id: number }) {
    * 開いているファイルの差分も、表示を保ったまま取り直させる (ReviewFileDiff)
    */
   const [reloadKey, setReloadKey] = useState(0);
+  const menuConfig = useUi((s) => s.menuConfig);
   const live = detail ? isLiveReview(detail.review) : id === WORKTREE_REVIEW_ID;
 
   useEffect(() => {
@@ -235,6 +239,41 @@ export function ReviewDetail({ id }: { id: number }) {
     saveFileListMode(FILE_LIST_MODE_KEY, mode);
   };
 
+  /**
+   * ファイル / フォルダの行の右クリックメニュー。「開く」「パスをコピー」はファイルタブと同じ内容。
+   * 開く対象は作業ツリーの現在の内容 (差分ペインの「開く」ボタンと同じ)。
+   * 作業ツリーに無い (削除されたファイル、配下がすべて削除されたフォルダ) 場合は「開く」を出さない
+   */
+  const openRowMenu = (e: React.MouseEvent, relPath: string, isDir: boolean, exists: boolean) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const abs = `${review.repo}/${relPath}`;
+    const items: MenuItem[] = [];
+    if (exists) {
+      const openItems = pruneMenuItems(isDir ? dirOpenMenuItems(abs) : fileOpenMenuItems(abs), menuConfig);
+      if (openItems.length > 0) items.push({ label: '開く', submenu: openItems });
+    }
+    const copyPathMenu = pruneMenuItems(
+      [
+        {
+          id: 'groupCopyPath',
+          label: 'パスをコピー',
+          submenu: [
+            ...copyPathItems('リポジトリの相対パスをコピー', relPath),
+            ...copyPathItems('パスをコピー', abs),
+          ],
+        },
+      ],
+      menuConfig,
+    );
+    if (copyPathMenu.length > 0) {
+      if (items.length > 0) items.push({ separator: true });
+      items.push(...copyPathMenu);
+    }
+    if (items.length === 0) return;
+    useContextMenu.getState().open(e.clientX, e.clientY, items);
+  };
+
   /** ファイルの行。ツリー表示 (depth あり) では字下げし、フォルダのパスは出さない */
   const renderFile = (f: CommitFile, depth: number | null) => {
     const n = unresolved.get(f.path) ?? 0;
@@ -247,6 +286,7 @@ export function ReviewDetail({ id }: { id: number }) {
         )}
         style={depth === null ? undefined : { paddingLeft: 8 + depth * TREE_INDENT }}
         onClick={() => selectFile(f)}
+        onContextMenu={(e) => openRowMenu(e, f.path, false, f.status !== 'D')}
         title={f.oldPath ? `${f.oldPath} → ${f.path}` : f.path}
       >
         <input
@@ -281,6 +321,7 @@ export function ReviewDetail({ id }: { id: number }) {
         className={cx(`rv-file rv-dir${allViewed ? ' viewed' : ''}`)}
         style={{ paddingLeft: 8 + depth * TREE_INDENT }}
         onClick={() => changeCollapsed(toggleCollapsed(collapsed, d.path))}
+        onContextMenu={(e) => openRowMenu(e, d.path, true, under.some((f) => f.status !== 'D'))}
         title={d.path}
       >
         <Chevron open={open} />

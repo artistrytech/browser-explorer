@@ -133,3 +133,37 @@ export function fileOpenMenuItems(absPath: string): CfgMenuItem[] {
     ...openTools,
   ];
 }
+
+/**
+ * 絶対パスで指定したフォルダ 1 件の「開く」サブメニュー項目を返す。
+ * ファイル一覧でフォルダを右クリックしたときの「開く」サブメニューに準じる:
+ * 別ウィンドウで開く / フォルダに移動 / OS 連携 / アプリ内のターミナル / 外部ツール (group が「開く」のもの)。
+ * 呼び出し側では、返された項目に pruneMenuItems() で表示設定を適用し、サブメニューに組み込んでから openMenu() へ渡す。
+ */
+export function dirOpenMenuItems(absDir: string): CfgMenuItem[] {
+  const { platform, externalTools } = useUi.getState();
+  const openTools: CfgMenuItem[] = externalTools
+    .filter((t: ExternalTool) => t.label && t.group === '開く' && toolMatches(t, [{ kind: 'dir', ext: '' }]))
+    .map((t) => ({ label: t.label, action: () => void runExternalTool(t, [absDir]) }));
+
+  return [
+    {
+      id: 'openNewWindow',
+      label: '別ウィンドウで開く',
+      newTab: true,
+      action: () => openDirInNewWindow(absDir),
+    },
+    {
+      id: 'openLocation',
+      label: 'フォルダに移動',
+      newTab: true,
+      action: (e) => {
+        if (wantsNewTab(e)) openDirInNewWindow(absDir);
+        else void useExplorer.getState().navigate(absDir);
+      },
+    },
+    { separator: true },
+    ...osMenuItems(absDir, platform),
+    ...openTools,
+  ];
+}
