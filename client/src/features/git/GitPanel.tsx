@@ -1009,12 +1009,20 @@ export function GitPanel({ tab }: { tab: GitTab }) {
         '(途中で失敗しても残りの削除は続行し、結果をまとめて表示します)\n\n' +
         lines.join('\n'),
       true,
-    ).then((ok) => {
+    ).then(async (ok) => {
       if (!ok) return;
       exitBulkMode();
+      // git branch -d は、削除対象のブランチが追跡先 (追跡先が未設定の場合は HEAD) にマージ済みかを確認する。
+      // 既定ブランチにマージ済みでも、この条件を満たさなければ削除を拒否する。
+      // そのため削除直前にブランチ一覧を再取得し、既定ブランチにマージ済みと確認できたブランチは -D で削除する。
+      // この場合、削除後も対象ブランチの先端コミットには既定ブランチから到達できる
+      const merged = await api
+        .gitBranches(repoRoot)
+        .then((r) => new Set(r.branches.filter((b) => b.merged).map((b) => b.name)))
+        .catch(() => new Set<string>());
       void runGitCommands(
         repoRoot,
-        targets.map((b) => ['branch', bulkForce.has(b.name) ? '-D' : '-d', b.name]),
+        targets.map((b) => ['branch', bulkForce.has(b.name) || merged.has(b.name) ? '-D' : '-d', b.name]),
         'ローカルブランチの一括削除',
         { continueOnError: true },
       );
