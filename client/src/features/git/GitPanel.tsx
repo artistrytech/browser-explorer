@@ -154,6 +154,23 @@ function visibleBranchRows(
   return out;
 }
 
+/**
+ * ブランチ削除の直前に、既定ブランチにマージ済みのローカルブランチ名を取り直す。
+ * git branch -d は、削除対象のブランチが追跡先 (追跡先が未設定の場合は HEAD) にマージ済みかを確認する。
+ * 既定ブランチにマージ済みでも、この条件を満たさなければ削除を拒否する。
+ * そのため、ここで既定ブランチにマージ済みと確認できたブランチは -D で削除する。
+ * この場合、削除後も対象ブランチの先端コミットには既定ブランチから到達できる。
+ * ブランチ一覧の取得に失敗した場合は空集合を返す。呼び出し元では、強制削除が指定されていないブランチに -d を使う
+ */
+async function fetchMergedBranchNames(repo: string): Promise<Set<string>> {
+  try {
+    const r = await api.gitBranches(repo);
+    return new Set(r.branches.filter((b) => b.merged).map((b) => b.name));
+  } catch {
+    return new Set();
+  }
+}
+
 /** コミットの引数を組み立てる (amend + メッセージ空欄は --no-edit) */
 function commitArgs(message: string, amend: boolean): string[] {
   if (amend && !message.trim()) return ['commit', '--amend', '--no-edit'];
@@ -777,8 +794,9 @@ export function GitPanel({ tab }: { tab: GitTab }) {
   };
 
   /**
-   * ブランチ削除。既定は -d (マージ済みのみ) で、
-   * ダイアログの「強制削除」を選ぶと -D (未マージでも削除) になる。
+   * ブランチ削除。通常は、マージ状況を確認する -d を使う。
+   * ダイアログで「強制削除」を選択した場合は、Git のマージ確認を省く -D を使う。
+   * 削除直前に既定ブランチにマージ済みと確認できた場合も -D で削除する (fetchMergedBranchNames を参照)
    */
   const deleteBranch = (b: GitBranch) => {
     void confirmDialogWithOption(
@@ -786,9 +804,10 @@ export function GitPanel({ tab }: { tab: GitTab }) {
       `${b.name} を削除しますか?`,
       '強制削除 (-D): マージされていないコミットがあっても削除する',
       { danger: true },
-    ).then(({ ok, checked }) => {
+    ).then(async ({ ok, checked }) => {
       if (!ok) return;
-      void runGitCommands(repoRoot, [['branch', checked ? '-D' : '-d', b.name]], 'ブランチ削除');
+      const force = checked || (await fetchMergedBranchNames(repoRoot)).has(b.name);
+      void runGitCommands(repoRoot, [['branch', force ? '-D' : '-d', b.name]], 'ブランチ削除');
     });
   };
 
@@ -1012,14 +1031,7 @@ export function GitPanel({ tab }: { tab: GitTab }) {
     ).then(async (ok) => {
       if (!ok) return;
       exitBulkMode();
-      // git branch -d は、削除対象のブランチが追跡先 (追跡先が未設定の場合は HEAD) にマージ済みかを確認する。
-      // 既定ブランチにマージ済みでも、この条件を満たさなければ削除を拒否する。
-      // そのため削除直前にブランチ一覧を再取得し、既定ブランチにマージ済みと確認できたブランチは -D で削除する。
-      // この場合、削除後も対象ブランチの先端コミットには既定ブランチから到達できる
-      const merged = await api
-        .gitBranches(repoRoot)
-        .then((r) => new Set(r.branches.filter((b) => b.merged).map((b) => b.name)))
-        .catch(() => new Set<string>());
+      const merged = await fetchMergedBranchNames(repoRoot);
       void runGitCommands(
         repoRoot,
         targets.map((b) => ['branch', bulkForce.has(b.name) || merged.has(b.name) ? '-D' : '-d', b.name]),
