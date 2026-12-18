@@ -20,7 +20,9 @@ import {
   printMarkdownPreview,
 } from '../preview/MarkdownPreview';
 import { PenIcon } from '../../components/PenIcon';
-import { EyeIcon, FullscreenIcon, OutlineIcon, PrintIcon, ReloadIcon, SaveIcon } from './EditorIcons';
+import { CopyIcon, EyeIcon, FullscreenIcon, OutlineIcon, PrintIcon, ReloadIcon, SaveIcon } from './EditorIcons';
+import { copyText } from '../../lib/clipboard';
+import { useToast, toastError } from '../../stores/toast';
 import styles from './EditorPane.module.scss';
 import { createCssModuleClassNames } from '../../lib/cssModule';
 
@@ -311,6 +313,13 @@ export function EditorPane() {
                 <EyeIcon />
               </button>
             </span>
+            <button
+              className={cx('tool-btn')}
+              title="Markdown ソースをクリップボードにコピー (未保存の変更も含む)"
+              onClick={() => void copyMarkdownSource(activeTab.content)}
+            >
+              <CopyIcon />
+            </button>
             {previewing && <PreviewControls />}
           </span>
         )}
@@ -350,7 +359,17 @@ export function EditorPane() {
   );
 }
 
-/** プレビュー表示中のツールバー: 見出し一覧の表示切替、拡大率 (−/+ で STEP ずつ、% 表示クリックで 100%)、全画面と印刷 */
+/** 現在のタブの Markdown ソースをクリップボードにコピーする */
+async function copyMarkdownSource(content: string): Promise<void> {
+  try {
+    await copyText(content);
+    useToast.getState().show('success', 'Markdown ソースをコピーしました');
+  } catch (e) {
+    toastError(e);
+  }
+}
+
+/** プレビュー表示中のツールバー:見出し一覧の表示切替、拡大率 (−/+ で STEP ずつ、% 表示クリックで 100%)、全画面と印刷 */
 function PreviewControls() {
   const zoom = useSettings((s) => s.settings.previewZoom);
   const showOutline = useSettings((s) => s.settings.previewOutline);

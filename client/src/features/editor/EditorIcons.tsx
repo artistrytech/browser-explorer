@@ -68,6 +68,16 @@ export function PrintIcon() {
   );
 }
 
+/** コピー (重ねた 2 枚の紙) */
+export function CopyIcon() {
+  return (
+    <Icon>
+      <path d="M5.5 5.5h7v8h-7Z" />
+      <path d="M3.5 10.5v-8h7" />
+    </Icon>
+  );
+}
+
 /** 全画面 (四隅のかぎ) */
 export function FullscreenIcon() {
   return (
