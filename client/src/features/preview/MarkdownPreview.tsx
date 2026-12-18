@@ -1,12 +1,12 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { create } from 'zustand';
 import { Marked } from 'marked';
-import DOMPurify from 'dompurify';
 import { api } from '../../api/client';
 import { monaco } from '../editor/monacoSetup';
 import { useEditor } from '../../stores/editor';
 import { useSettings, clampPreviewZoom, PREVIEW_ZOOM_STEP } from '../../stores/settings';
-import { parentPath, joinPath, baseName } from '../../lib/paths';
+import { parentPath, joinPath, baseName, fileUrlToPath } from '../../lib/paths';
+import { sanitizeHtml } from '../../lib/sanitizeHtml';
 import { toastError } from '../../stores/toast';
 import { savePreviewScroll, loadPreviewScroll, type PreviewScrollPos } from '../../lib/previewViewMemory';
 import { renderMermaid } from './mermaid';
@@ -257,14 +257,22 @@ const md = new Marked({
   },
 });
 
-/** 外部 URL / データ URL など、ファイルシステム相対でない参照か */
+/**
+ * 外部 URL・データ URL・ページ内アンカーなど、ファイルパスとして解決しない参照か。
+ * file: の URL と、Windows のドライブ文字付きの絶対パス (C:/... 、 C:\...) はローカルのパスとして扱う。
+ * marked が \ を %5C にエンコードした形も含む
+ */
 function isExternalRef(src: string): boolean {
+  if (fileUrlToPath(src) !== null || /^[A-Za-z]:(?:[\\/]|%5c)/i.test(src)) return false;
   return /^([a-z][a-z0-9+.-]*:|\/\/|#)/i.test(src);
 }
 
-/** 相対パス参照を Markdown ファイルの親フォルダ基準の絶対パスへ */
+/** 参照を絶対パスに変換する。相対パスは、Markdown ファイルがあるフォルダを基準に解決する */
 function resolveRef(mdPath: string, ref: string): string {
-  const clean = decodeURIComponent(ref.split(/[?#]/)[0]);
+  const path = ref.split(/[?#]/)[0];
+  // file: の URL はパスを取り出し (file:///C:/... → C:/...)、パーセントエンコードのデコード後に区切り文字を / にそろえる
+  let clean = decodeURIComponent(fileUrlToPath(path) ?? path).replace(/\\/g, '/');
+  if (/^\/[A-Za-z]:\//.test(clean)) clean = clean.slice(1); // /C:/... の形
   if (/^([A-Za-z]:\/|\/)/.test(clean)) return clean;
   let base = parentPath(mdPath);
   const parts = clean.split('/');
@@ -328,7 +336,7 @@ export function MarkdownPreview({ path: current, content }: { path: string; cont
   const html = useMemo(() => {
     slugCounts = new Map();
     const raw = md.parse(content, { async: false });
-    return DOMPurify.sanitize(raw, { USE_PROFILES: { html: true } });
+    return sanitizeHtml(raw);
   }, [content]);
 
   // 印刷 (ツールバーのボタン・コマンドパレット) の対象として登録する

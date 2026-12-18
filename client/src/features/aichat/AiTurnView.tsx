@@ -1,7 +1,7 @@
 import { memo, useMemo } from 'react';
 import { Marked } from 'marked';
-import DOMPurify from 'dompurify';
 import { copyText } from '../../lib/clipboard';
+import { sanitizeHtml } from '../../lib/sanitizeHtml';
 import { openLocalLink, parseLocalLink } from './aiLinks';
 import { useContextMenu } from '../../components/ContextMenu';
 import { useToast, toastError } from '../../stores/toast';
@@ -39,7 +39,7 @@ const md = new Marked({
 
 /** AI の返答 (Markdown) を HTML にする。サニタイズ済み */
 function renderMarkdown(text: string): string {
-  return DOMPurify.sanitize(md.parse(text, { async: false }), { USE_PROFILES: { html: true } });
+  return sanitizeHtml(md.parse(text, { async: false }));
 }
 
 /** コピーボタンと同じブロックのコードをコピーする (textContent はエスケープが戻った元の文字列) */

@@ -3,7 +3,7 @@ import { useEditor } from '../../stores/editor';
 import { useExplorer } from '../../stores/explorer';
 import { toastError } from '../../stores/toast';
 import { wantsNewTab } from '../../lib/appTabs';
-import { isRootPath, joinPath, parentPath } from '../../lib/paths';
+import { fileUrlToPath, isRootPath, joinPath, parentPath } from '../../lib/paths';
 import { isMarkdownPath, openMarkdownPreview } from '../preview/MarkdownPreview';
 
 /**
@@ -60,10 +60,9 @@ function resolveFrom(base: string, rel: string): string {
 export function parseLocalLink(href: string, cwd: string): LocalLink | null {
   let ref = safeDecode(href.trim()).replace(/\\/g, '/');
   if (!ref || ref.startsWith('#')) return null;
-  if (/^file:/i.test(ref)) {
-    ref = ref.replace(/^file:\/*/i, '');
-    // file:///C:/... → C:/... 、 file:///home/... → /home/...
-    if (!/^[A-Za-z]:\//.test(ref)) ref = `/${ref}`;
+  const fromUrl = fileUrlToPath(ref);
+  if (fromUrl !== null) {
+    ref = fromUrl;
   } else if (/^\/[A-Za-z]:\//.test(ref)) {
     ref = ref.slice(1); // /C:/... の形
   } else if (/^[a-z][a-z0-9+.-]+:/i.test(ref)) {

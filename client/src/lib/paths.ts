@@ -28,6 +28,16 @@ export function relativeTo(p: string, root: string): string | null {
   return fold(p).startsWith(fold(prefix)) ? p.slice(prefix.length) : null;
 }
 
+/**
+ * file: の URL からファイルパスを取り出す。先頭が file: でなければ null を返す。
+ * 例: file:///C:/a → C:/a 、 file:///home/a → /home/a 。パーセントエンコードのデコードは呼び出し側で行う
+ */
+export function fileUrlToPath(ref: string): string | null {
+  if (!/^file:/i.test(ref)) return null;
+  const rest = ref.replace(/^file:\/*/i, '');
+  return /^[A-Za-z]:\//.test(rest) ? rest : `/${rest}`;
+}
+
 export function isRootPath(p: string): boolean {
   return p === '/' || /^[A-Za-z]:\/$/.test(p);
 }
